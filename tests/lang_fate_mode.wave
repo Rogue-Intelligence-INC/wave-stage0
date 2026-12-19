@@ -1,0 +1,17 @@
+fn transform n {
+    -> n + 1
+}
+
+fn output n {
+    -> n * 2
+}
+
+out "=== Wave Fate 双模式测试 ===\n"
+draw.rect 5 5 20 10 0x3498DB
+draw.circle 30 10 4 0xE74C3C
+draw.render
+draw.save "out/fate_test.ppm"
+limit 80
+data = 100
+data -> transform -> output
+out data

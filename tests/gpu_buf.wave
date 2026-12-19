@@ -1,0 +1,20 @@
+gpu on
+
+unified {
+    i: 0.8
+    e: 0.2
+    r: 0.9
+}
+
+buf a 2048
+buf b 2048
+buf c 2048
+gpu.fill(a, 256, 0, 1)
+gpu.fill(b, 256, 0, 2)
+gpu.add(a, b, c, 256)
+out peek64(c)
+out peek64(c + 8)
+out peek64(c + 2040)
+out gpu.sum(a, 256)
+out gpu.dot(a, a, 256)
+out gpu.used()

@@ -1,0 +1,2 @@
+out "Hello from Wave!\n"
+syscall.exit(0)

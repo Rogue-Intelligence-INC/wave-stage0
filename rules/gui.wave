@@ -1,0 +1,4 @@
+# Wave gui rules. Windows and components are language builtins:
+# window.create / show
+# component.button / input
+# gui.render_all

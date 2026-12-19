@@ -1,0 +1,11 @@
+g = 7
+buf box 4
+box[0] = 3
+
+fn bump {
+    out g
+    g = g + box[0]
+}
+
+bump()
+bump()

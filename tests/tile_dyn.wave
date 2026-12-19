@@ -1,0 +1,5 @@
+s = "Wave"
+a = [10, 20, 30]
+out s
+out a[1]
+when tile.used() > 0 { out "heap\n" }

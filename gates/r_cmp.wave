@@ -1,0 +1,2 @@
+when "ab" == "ab" { out "eq" }
+when "ab" < "ac" { out "lt" } otherwise { out "nolt" }

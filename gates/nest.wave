@@ -1,0 +1,13 @@
+unified {
+    i: 0.8
+    e: 0.5
+    r: 0.5
+}
+fn inner a b c d {
+    -> a + b + c + d
+}
+fn outer a b c d {
+    x = inner(10, 20, 30, 40)
+    -> a + b + c + d + x
+}
+out outer(1, 2, 3, 4)

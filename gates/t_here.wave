@@ -1,0 +1,12 @@
+code_n = 10
+fn here {
+    -> code_n
+}
+fn e32 v {
+    out v
+}
+fn emit {
+    copy = 54
+    e32(copy - (here() + 4))
+}
+emit()

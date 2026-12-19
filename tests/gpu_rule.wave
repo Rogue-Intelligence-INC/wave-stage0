@@ -1,0 +1,21 @@
+gpu on
+
+unified {
+    i: 0.8
+    e: 0.2
+    r: 0.9
+}
+
+gpu.rule orbital entropy op add size 256
+out gpu.c0()
+out gpu.c1()
+out gpu.clast()
+out gpu.used()
+
+gpu.rule gravitational op sum size 256
+out gpu.last()
+out gpu.used()
+
+gpu.rule entropy gravitational op dot size 256
+out gpu.last()
+out gpu.used()

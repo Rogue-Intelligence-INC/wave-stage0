@@ -1,0 +1,6 @@
+buf pad 748544
+buf lnm 3072
+lnm[0] = 97
+out lnm
+out peek(lnm)
+out peek(748544)

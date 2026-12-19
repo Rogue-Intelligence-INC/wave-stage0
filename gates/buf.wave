@@ -1,0 +1,4 @@
+buf data 8
+data[0] = 7
+data[1] = 9
+out data[0] + data[1]

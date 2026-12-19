@@ -1,0 +1,2246 @@
+# wavec.wave — Wave self-host compiler
+# usage: wavec in.wave out.elf
+
+buf src 65536
+buf tokk 16384
+buf tlen 16384
+buf tival 131072
+buf tname 393216
+buf code 98304
+buf ro 8192
+buf pool 16384
+buf gnm 3072
+buf lnm 3072
+buf fnm 3072
+buf foff 1024
+buf cat 16384
+buf cnm 24576
+buf sat 8192
+buf soff 8192
+buf path 256
+buf nm 32
+buf zpad 4096
+buf hdr 256
+buf lfx 4096
+buf rfx 512
+buf brc 32
+buf callee 32
+buf lhs 32
+
+src_n = 0
+ti = 0
+ntok = 0
+code_n = 0
+ro_n = 0
+pool_n = 0
+ng = 0
+nl = 0
+nf = 0
+nc = 0
+ns = 0
+in_fn = 0
+loop_d = 0
+nret = 0
+str_cur = 0
+buf_bump = 0
+out_i64_off = 0
+arglen_off = 0
+argbyte_off = 0
+p = 0
+
+fn fail c {
+    out c
+    syscall.exit(1)
+}
+
+fn u8 v {
+    b = v - (v / 256) * 256
+    when b < 0 { b = b + 256 }
+    -> b
+}
+
+fn asr8 v {
+    when v >= 0 { -> v / 256 }
+    -> 0 - ((0 - v + 255) / 256)
+}
+
+fn load64 base i {
+    a = base + i * 8
+    v = peek(a)
+    v = v + peek(a + 1) * 256
+    v = v + peek(a + 2) * 65536
+    v = v + peek(a + 3) * 16777216
+    v = v + peek(a + 4) * 4294967296
+    v = v + peek(a + 5) * 1099511627776
+    v = v + peek(a + 6) * 281474976710656
+    v = v + peek(a + 7) * 72057594037927936
+    -> v
+}
+
+fn store64 base i v {
+    a = base + i * 8
+    poke(a, u8(v))
+    v = asr8(v)
+    poke(a + 1, u8(v))
+    v = asr8(v)
+    poke(a + 2, u8(v))
+    v = asr8(v)
+    poke(a + 3, u8(v))
+    v = asr8(v)
+    poke(a + 4, u8(v))
+    v = asr8(v)
+    poke(a + 5, u8(v))
+    v = asr8(v)
+    poke(a + 6, u8(v))
+    v = asr8(v)
+    poke(a + 7, u8(v))
+}
+
+fn e8 b {
+    when code_n >= 98304 { fail(10) }
+    code[code_n] = u8(b)
+    code_n = code_n + 1
+}
+
+fn e32 v {
+    e8(v)
+    v = asr8(v)
+    e8(v)
+    v = asr8(v)
+    e8(v)
+    v = asr8(v)
+    e8(v)
+}
+
+fn e64 v {
+    i = 0
+    loop {
+        when i >= 8 { break }
+        e8(v)
+        v = asr8(v)
+        i = i + 1
+    }
+}
+
+fn here {
+    -> code_n
+}
+
+fn patch32 at v {
+    code[at] = u8(v)
+    v = asr8(v)
+    code[at + 1] = u8(v)
+    v = asr8(v)
+    code[at + 2] = u8(v)
+    v = asr8(v)
+    code[at + 3] = u8(v)
+}
+
+fn add_ro b {
+    when ro_n >= 8192 { fail(11) }
+    ro[ro_n] = u8(b)
+    ro_n = ro_n + 1
+}
+
+fn is_digit c {
+    when c < 48 { -> 0 }
+    when c > 57 { -> 0 }
+    -> 1
+}
+
+fn is_alpha c {
+    when c == 95 { -> 1 }
+    when c >= 65 {
+        when c <= 90 { -> 1 }
+    }
+    when c >= 97 {
+        when c <= 122 { -> 1 }
+    }
+    -> 0
+}
+
+fn is_alnum c {
+    when is_digit(c) { -> 1 }
+    -> is_alpha(c)
+}
+
+fn is_xdigit c {
+    when is_digit(c) { -> 1 }
+    when c >= 97 {
+        when c <= 102 { -> 1 }
+    }
+    when c >= 65 {
+        when c <= 70 { -> 1 }
+    }
+    -> 0
+}
+
+fn xval c {
+    when is_digit(c) { -> c - 48 }
+    when c >= 97 { -> c - 87 }
+    -> c - 55
+}
+
+fn src_at i {
+    when i >= src_n { -> 0 }
+    -> src[i]
+}
+
+fn add_tok k v n {
+    when ntok >= 16384 { fail(12) }
+    tokk[ntok] = k
+    tlen[ntok] = n
+    store64(tival, ntok, v)
+    ntok = ntok + 1
+}
+
+fn skip_ws {
+    loop {
+        c = src_at(p)
+        when c == 0 { break }
+        when c == 32 { p = p + 1 }
+        otherwise {
+            when c == 9 { p = p + 1 }
+            otherwise {
+                when c == 13 { p = p + 1 }
+                otherwise {
+                    when c == 35 {
+                        loop {
+                            c = src_at(p)
+                            when c == 0 { break }
+                            when c == 10 { break }
+                            p = p + 1
+                        }
+                    }
+                    otherwise { break }
+                }
+            }
+        }
+    }
+}
+
+fn lex {
+    p = 0
+    loop {
+        skip_ws()
+        c = src_at(p)
+        when c == 0 { break }
+        when c == 10 {
+            add_tok(1, 0, 0)
+            p = p + 1
+        }
+        otherwise {
+            when is_alpha(c) {
+                n = 0
+                base = ntok
+                loop {
+                    c = src_at(p)
+                    when is_alnum(c) == 0 { break }
+                    when n < 22 {
+                        tname[base * 24 + n] = c
+                        n = n + 1
+                    }
+                    p = p + 1
+                }
+                tname[base * 24 + n] = 0
+                add_tok(2, 0, n)
+            }
+            otherwise {
+                when is_digit(c) {
+                    v = 0
+                    when c == 48 {
+                        when src_at(p + 1) == 120 {
+                            p = p + 2
+                            when is_xdigit(src_at(p)) == 0 { fail(13) }
+                            loop {
+                                c = src_at(p)
+                                when is_xdigit(c) == 0 { break }
+                                v = v * 16 + xval(c)
+                                p = p + 1
+                            }
+                            add_tok(3, v, 0)
+                        }
+                        otherwise {
+                            loop {
+                                c = src_at(p)
+                                when is_digit(c) == 0 { break }
+                                v = v * 10 + (c - 48)
+                                p = p + 1
+                            }
+                            when src_at(p) == 46 {
+                                p = p + 1
+                                f = v * 1000
+                                place = 100
+                                loop {
+                                    c = src_at(p)
+                                    when is_digit(c) == 0 { break }
+                                    f = f + (c - 48) * place
+                                    place = place / 10
+                                    p = p + 1
+                                }
+                                add_tok(3, f, 1)
+                            }
+                            otherwise { add_tok(3, v, 0) }
+                        }
+                    }
+                    otherwise {
+                        loop {
+                            c = src_at(p)
+                            when is_digit(c) == 0 { break }
+                            v = v * 10 + (c - 48)
+                            p = p + 1
+                        }
+                        when src_at(p) == 46 {
+                            p = p + 1
+                            f = v * 1000
+                            place = 100
+                            loop {
+                                c = src_at(p)
+                                when is_digit(c) == 0 { break }
+                                f = f + (c - 48) * place
+                                place = place / 10
+                                p = p + 1
+                            }
+                            add_tok(3, f, 1)
+                        }
+                        otherwise { add_tok(3, v, 0) }
+                    }
+                }
+                otherwise {
+                    when c == 34 {
+                        p = p + 1
+                        start = pool_n
+                        n = 0
+                        loop {
+                            c = src_at(p)
+                            when c == 0 { fail(14) }
+                            when c == 34 { break }
+                            p = p + 1
+                            when c == 92 {
+                                e = src_at(p)
+                                p = p + 1
+                                when e == 110 { c = 10 }
+                                otherwise {
+                                    when e == 116 { c = 9 }
+                                    otherwise {
+                                        when e == 114 { c = 13 }
+                                        otherwise {
+                                            when e == 120 {
+                                                h1 = src_at(p)
+                                                h2 = src_at(p + 1)
+                                                p = p + 2
+                                                c = 0
+                                                when is_xdigit(h1) { c = xval(h1) * 16 }
+                                                when is_xdigit(h2) { c = c + xval(h2) }
+                                            }
+                                            otherwise { c = e }
+                                        }
+                                    }
+                                }
+                            }
+                            when pool_n >= 16383 { fail(15) }
+                            pool[pool_n] = c
+                            pool_n = pool_n + 1
+                            n = n + 1
+                        }
+                        when src_at(p) != 34 { fail(14) }
+                        p = p + 1
+                        pool[pool_n] = 0
+                        pool_n = pool_n + 1
+                        add_tok(4, start, n)
+                    }
+                    otherwise {
+                        p = p + 1
+                        when c == 43 { add_tok(5, 0, 0) }
+                        otherwise {
+                            when c == 42 { add_tok(7, 0, 0) }
+                            otherwise {
+                                when c == 47 { add_tok(8, 0, 0) }
+                                otherwise {
+                                    when c == 37 { add_tok(9, 0, 0) }
+                                    otherwise {
+                                        when c == 40 { add_tok(17, 0, 0) }
+                                        otherwise {
+                                            when c == 41 { add_tok(18, 0, 0) }
+                                            otherwise {
+                                                when c == 91 { add_tok(19, 0, 0) }
+                                                otherwise {
+                                                    when c == 93 { add_tok(20, 0, 0) }
+                                                    otherwise {
+                                                        when c == 123 { add_tok(21, 0, 0) }
+                                                        otherwise {
+                                                            when c == 125 { add_tok(22, 0, 0) }
+                                                            otherwise {
+                                                                when c == 44 { add_tok(23, 0, 0) }
+                                                                otherwise {
+                                                                    when c == 58 { add_tok(24, 0, 0) }
+                                                                    otherwise {
+                                                                        when c == 46 { add_tok(26, 0, 0) }
+                                                                        otherwise {
+                                                                            when c == 45 {
+                                                                                when src_at(p) == 62 {
+                                                                                    p = p + 1
+                                                                                    add_tok(25, 0, 0)
+                                                                                }
+                                                                                otherwise { add_tok(6, 0, 0) }
+                                                                            }
+                                                                            otherwise {
+                                                                                when c == 61 {
+                                                                                    when src_at(p) == 61 {
+                                                                                        p = p + 1
+                                                                                        add_tok(11, 0, 0)
+                                                                                    }
+                                                                                    otherwise { add_tok(10, 0, 0) }
+                                                                                }
+                                                                                otherwise {
+                                                                                    when c == 33 {
+                                                                                        when src_at(p) == 61 {
+                                                                                            p = p + 1
+                                                                                            add_tok(12, 0, 0)
+                                                                                        }
+                                                                                        otherwise { fail(16) }
+                                                                                    }
+                                                                                    otherwise {
+                                                                                        when c == 60 {
+                                                                                            when src_at(p) == 61 {
+                                                                                                p = p + 1
+                                                                                                add_tok(15, 0, 0)
+                                                                                            }
+                                                                                            otherwise { add_tok(13, 0, 0) }
+                                                                                        }
+                                                                                        otherwise {
+                                                                                            when c == 62 {
+                                                                                                when src_at(p) == 61 {
+                                                                                                    p = p + 1
+                                                                                                    add_tok(16, 0, 0)
+                                                                                                }
+                                                                                                otherwise { add_tok(14, 0, 0) }
+                                                                                            }
+                                                                                            otherwise { fail(17) }
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    add_tok(0, 0, 0)
+}
+
+fn kind {
+    -> tokk[ti]
+}
+
+fn tval {
+    -> load64(tival, ti)
+}
+
+fn tln {
+    -> tlen[ti]
+}
+
+fn skip_nl {
+    loop {
+        when kind() != 1 { break }
+        ti = ti + 1
+    }
+}
+
+fn next {
+    ti = ti + 1
+}
+
+fn name_eq aoff alen boff blen {
+    when alen != blen { -> 0 }
+    i = 0
+    loop {
+        when i >= alen { break }
+        when peek(aoff + i) != peek(boff + i) { -> 0 }
+        i = i + 1
+    }
+    -> 1
+}
+
+fn copy_tok dst {
+    i = 0
+    n = tln()
+    loop {
+        when i >= n { break }
+        poke(dst + i, tname[ti * 24 + i])
+        i = i + 1
+    }
+    poke(dst + n, 0)
+    -> n
+}
+
+fn tok_ch i {
+    -> tname[ti * 24 + i]
+}
+
+fn kw2 a b {
+    when tln() != 2 { -> 0 }
+    when tok_ch(0) != a { -> 0 }
+    when tok_ch(1) != b { -> 0 }
+    -> 1
+}
+
+fn kw3 a b c {
+    when tln() != 3 { -> 0 }
+    when tok_ch(0) != a { -> 0 }
+    when tok_ch(1) != b { -> 0 }
+    when tok_ch(2) != c { -> 0 }
+    -> 1
+}
+
+fn kw4 a b c d {
+    when tln() != 4 { -> 0 }
+    when tok_ch(0) != a { -> 0 }
+    when tok_ch(1) != b { -> 0 }
+    when tok_ch(2) != c { -> 0 }
+    when tok_ch(3) != d { -> 0 }
+    -> 1
+}
+
+fn kw5 a b c d e {
+    when tln() != 5 { -> 0 }
+    when tok_ch(0) != a { -> 0 }
+    when tok_ch(1) != b { -> 0 }
+    when tok_ch(2) != c { -> 0 }
+    when tok_ch(3) != d { -> 0 }
+    when tok_ch(4) != e { -> 0 }
+    -> 1
+}
+
+fn kw_fn { -> kw2(102, 110) }
+fn kw_when { -> kw4(119, 104, 101, 110) }
+fn kw_loop { -> kw4(108, 111, 111, 112) }
+fn kw_break { -> kw5(98, 114, 101, 97, 107) }
+fn kw_out { -> kw3(111, 117, 116) }
+fn kw_byte { -> kw4(98, 121, 116, 101) }
+fn kw_buf { -> kw3(98, 117, 102) }
+fn kw_peek { -> kw4(112, 101, 101, 107) }
+fn kw_poke { -> kw4(112, 111, 107, 101) }
+fn kw_fate { -> kw4(102, 97, 116, 101) }
+fn kw_on { -> kw2(111, 110) }
+fn kw_off { -> kw3(111, 102, 102) }
+
+fn kw_n n {
+    -> tln() == n
+}
+
+fn kw_uni {
+    when tln() != 7 { -> 0 }
+    when tok_ch(0) != 117 { -> 0 }
+    when tok_ch(1) != 110 { -> 0 }
+    when tok_ch(2) != 105 { -> 0 }
+    when tok_ch(3) != 102 { -> 0 }
+    when tok_ch(4) != 105 { -> 0 }
+    when tok_ch(5) != 101 { -> 0 }
+    when tok_ch(6) != 100 { -> 0 }
+    -> 1
+}
+
+fn kw_oth {
+    when tln() != 9 { -> 0 }
+    when tok_ch(0) != 111 { -> 0 }
+    when tok_ch(1) != 116 { -> 0 }
+    when tok_ch(2) != 104 { -> 0 }
+    when tok_ch(3) != 101 { -> 0 }
+    when tok_ch(4) != 114 { -> 0 }
+    when tok_ch(5) != 119 { -> 0 }
+    when tok_ch(6) != 105 { -> 0 }
+    when tok_ch(7) != 115 { -> 0 }
+    when tok_ch(8) != 101 { -> 0 }
+    -> 1
+}
+
+fn kw_syscall {
+    when tln() != 7 { -> 0 }
+    when tok_ch(0) != 115 { -> 0 }
+    when tok_ch(1) != 121 { -> 0 }
+    when tok_ch(2) != 115 { -> 0 }
+    when tok_ch(3) != 99 { -> 0 }
+    when tok_ch(4) != 97 { -> 0 }
+    when tok_ch(5) != 108 { -> 0 }
+    when tok_ch(6) != 108 { -> 0 }
+    -> 1
+}
+
+fn g_len i { -> gnm[i * 24 + 23] }
+fn l_len i { -> lnm[i * 24 + 23] }
+fn f_len i { -> fnm[i * 24 + 23] }
+fn c_len i { -> peek(950272 + i * 24 + 23) }
+
+fn find_global off n {
+    i = 0
+    loop {
+        when i >= ng { break }
+        when name_eq(gnm + i * 24, g_len(i), off, n) { -> i }
+        i = i + 1
+    }
+    -> 0 - 1
+}
+
+fn add_global off n {
+    when find_global(off, n) >= 0 { -> 0 }
+    when ng >= 128 { fail(18) }
+    i = 0
+    loop {
+        when i >= n { break }
+        gnm[ng * 24 + i] = peek(off + i)
+        i = i + 1
+    }
+    gnm[ng * 24 + 23] = n
+    ng = ng + 1
+    -> 0
+}
+
+fn find_local off n {
+    i = 0
+    loop {
+        when i >= nl { break }
+        when name_eq(lnm + i * 24, l_len(i), off, n) { -> i }
+        i = i + 1
+    }
+    -> 0 - 1
+}
+
+fn add_local off n {
+    when find_local(off, n) >= 0 { -> 0 }
+    when in_fn {
+        when find_global(off, n) >= 0 { -> 0 }
+    }
+    when nl >= 128 { fail(19) }
+    i = 0
+    loop {
+        when i >= n { break }
+        lnm[nl * 24 + i] = peek(off + i)
+        i = i + 1
+    }
+    lnm[nl * 24 + 23] = n
+    nl = nl + 1
+    -> 0
+}
+
+fn find_fn off n {
+    i = 0
+    loop {
+        when i >= nf { break }
+        when name_eq(fnm + i * 24, f_len(i), off, n) { -> i }
+        i = i + 1
+    }
+    -> 0 - 1
+}
+
+fn add_fn off n {
+    when nf >= 128 { fail(20) }
+    i = 0
+    loop {
+        when i >= n { break }
+        fnm[nf * 24 + i] = peek(off + i)
+        i = i + 1
+    }
+    fnm[nf * 24 + 23] = n
+    store64(foff, nf, here())
+    nf = nf + 1
+}
+
+fn add_call at off n builtin {
+    when nc >= 1536 { fail(21) }
+    store64(917504, nc * 2, at)
+    store64(917504, nc * 2 + 1, builtin)
+    i = 0
+    loop {
+        when i >= n { break }
+        poke(950272 + nc * 24 + i, peek(off + i))
+        i = i + 1
+    }
+    poke(950272 + nc * 24 + 23, n)
+    nc = nc + 1
+}
+
+fn add_strfix at off {
+    when ns >= 1024 { fail(22) }
+    store64(sat, ns, at)
+    store64(soff, ns, off)
+    ns = ns + 1
+}
+
+fn slot_off idx {
+    -> 0 - (idx + 1) * 8
+}
+
+fn load_local idx {
+    e8(72)
+    e8(139)
+    e8(133)
+    e32(slot_off(idx))
+}
+
+fn store_local idx {
+    e8(72)
+    e8(137)
+    e8(133)
+    e32(slot_off(idx))
+}
+
+fn load_global idx {
+    e8(72)
+    e8(184)
+    e64(6291456 + 851968 + idx * 8)
+    e8(72)
+    e8(139)
+    e8(0)
+}
+
+fn store_global idx {
+    e8(72)
+    e8(187)
+    e64(6291456 + 851968 + idx * 8)
+    e8(72)
+    e8(137)
+    e8(3)
+}
+
+fn load_name off n {
+    when in_fn {
+        idx = find_local(off, n)
+        when idx >= 0 {
+            load_local(idx)
+            -> 0
+        }
+    }
+    idx = find_global(off, n)
+    when idx >= 0 {
+        load_global(idx)
+        -> 0
+    }
+    fail(30)
+    -> 0
+}
+
+fn store_name off n {
+    when in_fn {
+        idx = find_local(off, n)
+        when idx >= 0 {
+            store_local(idx)
+            -> 0
+        }
+    }
+    idx = find_global(off, n)
+    when idx >= 0 {
+        store_global(idx)
+        -> 0
+    }
+    fail(31)
+    -> 0
+}
+
+fn mov_rax_imm v {
+    e8(72)
+    e8(184)
+    e64(v)
+}
+
+fn push_rax { e8(80) }
+
+fn mov_rbx_rax {
+    e8(72)
+    e8(137)
+    e8(195)
+}
+
+fn emit_mem {
+    e8(72)
+    e8(187)
+    e64(6291456)
+    e8(72)
+    e8(1)
+    e8(216)
+}
+
+fn intern_pool start n {
+    off = str_cur
+    i = 0
+    loop {
+        when i >= n { break }
+        add_ro(pool[start + i])
+        i = i + 1
+    }
+    add_ro(0)
+    str_cur = str_cur + n + 1
+    e8(72)
+    e8(184)
+    add_strfix(here(), off)
+    e64(0)
+    -> 0
+}
+
+fn emit_write {
+    e8(72)
+    e8(199)
+    e8(199)
+    e32(1)
+    mov_rax_imm(1)
+    e8(15)
+    e8(5)
+}
+
+fn expect k {
+    when kind() != k { fail(40) }
+    next()
+}
+
+fn nm_is2 a b {
+    when peek(nm + 23) != 2 { -> 0 }
+    when nm[0] != a { -> 0 }
+    when nm[1] != b { -> 0 }
+    -> 1
+}
+
+fn copy_nm {
+    n = copy_tok(nm)
+    nm[23] = n
+    -> n
+}
+
+fn save_nm dst n {
+    i = 0
+    loop {
+        when i >= n { break }
+        poke(dst + i, nm[i])
+        i = i + 1
+    }
+    poke(dst + 23, n)
+}
+
+fn restore_nm dst {
+    n = peek(dst + 23)
+    i = 0
+    loop {
+        when i >= n { break }
+        nm[i] = peek(dst + i)
+        i = i + 1
+    }
+    nm[23] = n
+    -> n
+}
+
+fn emit_syscall n {
+    # n = syscall number; args already evaluated by caller variants
+    mov_rax_imm(n)
+    e8(15)
+    e8(5)
+}
+
+fn parse_syscall_args is_stmt {
+    next()
+    expect(26)
+    when kind() != 2 { fail(41) }
+    sn = copy_nm()
+    next()
+    expect(17)
+    # exit
+    when sn == 4 {
+        when nm[0] == 101 {
+            parse_expr()
+            e8(72)
+            e8(137)
+            e8(199)
+            emit_syscall(60)
+            expect(18)
+            -> 0
+        }
+    }
+    when sn == 5 {
+        when nm[0] == 119 {
+            parse_expr()
+            push_rax()
+            expect(23)
+            parse_expr()
+            push_rax()
+            expect(23)
+            parse_expr()
+            e8(72)
+            e8(137)
+            e8(194)
+            e8(94)
+            e8(72)
+            e8(187)
+            e64(6291456)
+            e8(72)
+            e8(1)
+            e8(222)
+            e8(95)
+            emit_syscall(1)
+            expect(18)
+            -> 0
+        }
+        when nm[0] == 99 {
+            parse_expr()
+            e8(72)
+            e8(137)
+            e8(199)
+            emit_syscall(3)
+            expect(18)
+            -> 0
+        }
+    }
+    when sn == 4 {
+        when nm[0] == 114 {
+            parse_expr()
+            push_rax()
+            expect(23)
+            parse_expr()
+            push_rax()
+            expect(23)
+            parse_expr()
+            e8(72)
+            e8(137)
+            e8(194)
+            e8(94)
+            e8(72)
+            e8(187)
+            e64(6291456)
+            e8(72)
+            e8(1)
+            e8(222)
+            e8(95)
+            emit_syscall(0)
+            expect(18)
+            -> 0
+        }
+        when nm[0] == 111 {
+            is_str = 0
+            when kind() == 4 {
+                intern_pool(tval(), tln())
+                is_str = 1
+                next()
+            }
+            otherwise { parse_expr() }
+            push_rax()
+            expect(23)
+            parse_expr()
+            push_rax()
+            expect(23)
+            parse_expr()
+            e8(72)
+            e8(137)
+            e8(194)
+            e8(94)
+            e8(95)
+            when is_str == 0 {
+                e8(72)
+                e8(187)
+                e64(6291456)
+                e8(72)
+                e8(1)
+                e8(223)
+            }
+            emit_syscall(2)
+            expect(18)
+            -> 0
+        }
+    }
+    fail(42)
+    -> is_stmt
+}
+
+fn emit_args_and_call n {
+    i = 0
+    loop {
+        when i >= n { break }
+        # args already pushed by caller
+        i = i + 1
+    }
+}
+
+fn pop_args n {
+    i = n - 1
+    loop {
+        when i < 0 { break }
+        when i == 0 { e8(95) }
+        otherwise {
+            when i == 1 { e8(94) }
+            otherwise {
+                when i == 2 { e8(90) }
+                otherwise {
+                    when i == 3 { e8(89) }
+                    otherwise {
+                        when i == 4 {
+                            e8(65)
+                            e8(88)
+                        }
+                        otherwise {
+                            when i == 5 {
+                                e8(65)
+                                e8(89)
+                            }
+                            otherwise { fail(43) }
+                        }
+                    }
+                }
+            }
+        }
+        i = i - 1
+    }
+}
+
+fn parse_primary {
+    skip_nl()
+    when kind() == 3 {
+        mov_rax_imm(tval())
+        next()
+        -> 0
+    }
+    when kind() == 4 {
+        intern_pool(tval(), tln())
+        next()
+        -> 0
+    }
+    when kind() == 17 {
+        next()
+        parse_expr()
+        expect(18)
+        -> 0
+    }
+    when kind() == 2 {
+        when kw_syscall() {
+            parse_syscall_args(0)
+            -> 0
+        }
+        when kw_peek() {
+            next()
+            expect(17)
+            parse_expr()
+            expect(18)
+            emit_mem()
+            e8(72)
+            e8(15)
+            e8(182)
+            e8(0)
+            -> 0
+        }
+        n = copy_nm()
+        next()
+        when kind() == 17 {
+            next()
+            # builtins
+            when n == 4 {
+                when nm[0] == 97 {
+                    when nm[1] == 114 {
+                        when nm[2] == 103 {
+                            when nm[3] == 99 {
+                                expect(18)
+                                e8(72)
+                                e8(184)
+                                e64(6291456 + 983040)
+                                e8(72)
+                                e8(15)
+                                e8(182)
+                                e8(0)
+                                -> 0
+                            }
+                        }
+                    }
+                }
+            }
+            save_nm(callee, n)
+            na = 0
+            when kind() != 18 {
+                loop {
+                    parse_expr()
+                    push_rax()
+                    na = na + 1
+                    when kind() == 23 {
+                        next()
+                    }
+                    otherwise { break }
+                }
+            }
+            expect(18)
+            n = restore_nm(callee)
+            when n == 6 {
+                when nm[0] == 97 {
+                    when nm[3] == 108 {
+                        e8(232)
+                        add_call(here(), nm, n, 2)
+                        e32(0)
+                        e8(72)
+                        e8(131)
+                        e8(196)
+                        e8(8)
+                        -> 0
+                    }
+                }
+            }
+            when n == 7 {
+                when nm[0] == 97 {
+                    when nm[3] == 98 {
+                        e8(232)
+                        add_call(here(), nm, n, 3)
+                        e32(0)
+                        e8(72)
+                        e8(131)
+                        e8(196)
+                        e8(16)
+                        -> 0
+                    }
+                }
+            }
+            pop_args(na)
+            e8(232)
+            add_call(here(), nm, n, 0)
+            e32(0)
+            -> 0
+        }
+        when kind() == 19 {
+            next()
+            add_local(nm, n)
+            load_name(nm, n)
+            push_rax()
+            parse_expr()
+            mov_rbx_rax()
+            e8(88)
+            e8(72)
+            e8(1)
+            e8(216)
+            expect(20)
+            emit_mem()
+            e8(72)
+            e8(15)
+            e8(182)
+            e8(0)
+            -> 0
+        }
+        add_local(nm, n)
+        load_name(nm, n)
+        -> 0
+    }
+    fail(44)
+    -> 0
+}
+
+fn parse_unary {
+    skip_nl()
+    when kind() == 6 {
+        next()
+        mov_rax_imm(0)
+        push_rax()
+        parse_unary()
+        mov_rbx_rax()
+        e8(88)
+        e8(72)
+        e8(41)
+        e8(216)
+        -> 0
+    }
+    parse_primary()
+    -> 0
+}
+
+fn parse_mul {
+    parse_unary()
+    loop {
+        skip_nl()
+        k = kind()
+        when k != 7 {
+            when k != 8 {
+                when k != 9 { break }
+            }
+        }
+        next()
+        push_rax()
+        parse_unary()
+        mov_rbx_rax()
+        e8(88)
+        when k == 7 {
+            e8(72)
+            e8(15)
+            e8(175)
+            e8(195)
+        }
+        otherwise {
+            e8(72)
+            e8(153)
+            e8(72)
+            e8(247)
+            e8(251)
+            when k == 9 {
+                e8(72)
+                e8(137)
+                e8(208)
+            }
+        }
+    }
+    -> 0
+}
+
+fn parse_add {
+    parse_mul()
+    loop {
+        skip_nl()
+        k = kind()
+        when k != 5 {
+            when k != 6 { break }
+        }
+        next()
+        push_rax()
+        parse_mul()
+        mov_rbx_rax()
+        e8(88)
+        when k == 5 {
+            e8(72)
+            e8(1)
+            e8(216)
+        }
+        otherwise {
+            e8(72)
+            e8(41)
+            e8(216)
+        }
+    }
+    -> 0
+}
+
+fn parse_expr {
+    parse_add()
+    loop {
+        skip_nl()
+        k = kind()
+        when k < 11 { break }
+        when k > 16 { break }
+        next()
+        push_rax()
+        parse_add()
+        mov_rbx_rax()
+        e8(88)
+        e8(72)
+        e8(57)
+        e8(216)
+        e8(15)
+        when k == 11 { e8(148) }
+        otherwise {
+            when k == 12 { e8(149) }
+            otherwise {
+                when k == 13 { e8(156) }
+                otherwise {
+                    when k == 14 { e8(159) }
+                    otherwise {
+                        when k == 15 { e8(158) }
+                        otherwise { e8(157) }
+                    }
+                }
+            }
+        }
+        e8(192)
+        e8(72)
+        e8(15)
+        e8(182)
+        e8(192)
+    }
+    -> 0
+}
+
+fn skip_block {
+    expect(21)
+    d = 1
+    loop {
+        when d == 0 { break }
+        when kind() == 0 { fail(45) }
+        when kind() == 21 { d = d + 1 }
+        when kind() == 22 { d = d - 1 }
+        next()
+    }
+}
+
+fn parse_block {
+    expect(21)
+    skip_nl()
+    loop {
+        when kind() == 22 { break }
+        when kind() == 0 { fail(45) }
+        parse_stmt()
+        skip_nl()
+    }
+    expect(22)
+}
+
+fn skip_stmt_or_block {
+    when kind() == 2 {
+        when kw_fn() {
+            next()
+            loop {
+                when kind() == 21 { break }
+                when kind() == 0 { fail(45) }
+                next()
+            }
+            skip_block()
+            -> 0
+        }
+        when kw_when() {
+            next()
+            loop {
+                when kind() == 21 { break }
+                next()
+            }
+            skip_block()
+            skip_nl()
+            when kind() == 2 {
+                when kw_oth() {
+                    next()
+                    skip_block()
+                }
+            }
+            -> 0
+        }
+        when kw_loop() {
+            next()
+            skip_block()
+            -> 0
+        }
+        when kw_uni() {
+            next()
+            skip_nl()
+            skip_block()
+            -> 0
+        }
+    }
+    loop {
+        when kind() == 1 { break }
+        when kind() == 0 { break }
+        when kind() == 22 { break }
+        next()
+    }
+    -> 0
+}
+
+fn parse_stmt {
+    skip_nl()
+    when kind() == 2 {
+        when kw_uni() {
+            skip_stmt_or_block()
+            -> 0
+        }
+        when kw_fate() {
+            next()
+            next()
+            -> 0
+        }
+        when kw_fn() {
+            skip_stmt_or_block()
+            -> 0
+        }
+        when kw_when() {
+            next()
+            parse_expr()
+            e8(72)
+            e8(133)
+            e8(192)
+            e8(15)
+            e8(132)
+            jz = here()
+            e32(0)
+            parse_block()
+            skip_nl()
+            when kind() == 2 {
+                when kw_oth() {
+                    next()
+                    e8(233)
+                    jmp = here()
+                    e32(0)
+                    patch32(jz, here() - (jz + 4))
+                    parse_block()
+                    patch32(jmp, here() - (jmp + 4))
+                    -> 0
+                }
+            }
+            patch32(jz, here() - (jz + 4))
+            -> 0
+        }
+        when kw_loop() {
+            next()
+            when loop_d >= 8 { fail(46) }
+            brc[loop_d] = 0
+            loop_d = loop_d + 1
+            start = here()
+            parse_block()
+            e8(233)
+            e32(start - (here() + 4))
+            end = here()
+            d = loop_d - 1
+            i = 0
+            loop {
+                when i >= brc[d] { break }
+                at = load64(lfx, d * 64 + i)
+                patch32(at, end - (at + 4))
+                i = i + 1
+            }
+            loop_d = loop_d - 1
+            -> 0
+        }
+        when kw_break() {
+            next()
+            when loop_d <= 0 { fail(47) }
+            e8(233)
+            d = loop_d - 1
+            when brc[d] >= 64 { fail(48) }
+            store64(lfx, d * 64 + brc[d], here())
+            brc[d] = brc[d] + 1
+            e32(0)
+            -> 0
+        }
+        when kw_out() {
+            next()
+            when kind() == 4 {
+                intern_pool(tval(), tln())
+                e8(72)
+                e8(137)
+                e8(198)
+                e8(72)
+                e8(199)
+                e8(194)
+                e32(tln())
+                next()
+                emit_write()
+                -> 0
+            }
+            parse_expr()
+            e8(232)
+            add_call(here(), nm, 0, 1)
+            e32(0)
+            e8(106)
+            e8(10)
+            e8(72)
+            e8(137)
+            e8(230)
+            e8(72)
+            e8(199)
+            e8(194)
+            e32(1)
+            emit_write()
+            e8(72)
+            e8(131)
+            e8(196)
+            e8(8)
+            -> 0
+        }
+        when kw_byte() {
+            next()
+            expect(17)
+            parse_expr()
+            expect(18)
+            e8(80)
+            e8(72)
+            e8(137)
+            e8(230)
+            e8(72)
+            e8(199)
+            e8(194)
+            e32(1)
+            emit_write()
+            e8(72)
+            e8(131)
+            e8(196)
+            e8(8)
+            -> 0
+        }
+        when kw_buf() {
+            next()
+            when kind() != 2 { fail(49) }
+            n = copy_nm()
+            next()
+            when kind() != 3 { fail(50) }
+            sz = tval()
+            next()
+            add_local(nm, n)
+            mov_rax_imm(buf_bump)
+            buf_bump = buf_bump + sz
+            when buf_bump > 851968 { fail(51) }
+            store_name(nm, n)
+            -> 0
+        }
+        when kw_peek() {
+            next()
+            expect(17)
+            parse_expr()
+            expect(18)
+            emit_mem()
+            e8(72)
+            e8(15)
+            e8(182)
+            e8(0)
+            -> 0
+        }
+        when kw_poke() {
+            next()
+            expect(17)
+            parse_expr()
+            push_rax()
+            expect(23)
+            parse_expr()
+            push_rax()
+            expect(18)
+            e8(88)
+            e8(95)
+            e8(72)
+            e8(137)
+            e8(251)
+            e8(72)
+            e8(129)
+            e8(195)
+            e32(6291456)
+            e8(136)
+            e8(3)
+            -> 0
+        }
+        when kw_syscall() {
+            parse_syscall_args(1)
+            -> 0
+        }
+        n = copy_nm()
+        next()
+        when kind() == 10 {
+            next()
+            add_local(nm, n)
+            save_nm(lhs, n)
+            parse_expr()
+            n = restore_nm(lhs)
+            store_name(nm, n)
+            -> 0
+        }
+        when kind() == 19 {
+            next()
+            add_local(nm, n)
+            load_name(nm, n)
+            push_rax()
+            parse_expr()
+            mov_rbx_rax()
+            e8(88)
+            e8(72)
+            e8(1)
+            e8(216)
+            expect(20)
+            expect(10)
+            push_rax()
+            parse_expr()
+            e8(95)
+            e8(72)
+            e8(137)
+            e8(251)
+            e8(72)
+            e8(129)
+            e8(195)
+            e32(6291456)
+            e8(136)
+            e8(3)
+            -> 0
+        }
+        when kind() == 17 {
+            next()
+            save_nm(callee, n)
+            na = 0
+            when kind() != 18 {
+                loop {
+                    parse_expr()
+                    push_rax()
+                    na = na + 1
+                    when kind() == 23 { next() }
+                    otherwise { break }
+                }
+            }
+            expect(18)
+            n = restore_nm(callee)
+            pop_args(na)
+            e8(232)
+            add_call(here(), nm, n, 0)
+            e32(0)
+            -> 0
+        }
+        fail(52)
+        -> 0
+    }
+    when kind() == 25 {
+        next()
+        parse_expr()
+        e8(233)
+        when nret >= 64 { fail(53) }
+        store64(rfx, nret, here())
+        nret = nret + 1
+        e32(0)
+        -> 0
+    }
+    fail(54)
+    -> 0
+}
+
+fn emit_prologue {
+    e8(85)
+    e8(72)
+    e8(137)
+    e8(229)
+    e8(72)
+    e8(129)
+    e8(236)
+    e32(1024)
+}
+
+fn emit_epilogue {
+    e8(72)
+    e8(137)
+    e8(236)
+    e8(93)
+    e8(195)
+}
+
+fn emit_pack {
+    e8(72)
+    e8(139)
+    e8(4)
+    e8(36)
+    e8(72)
+    e8(187)
+    e64(6291456 + 983040)
+    e8(136)
+    e8(3)
+    e8(72)
+    e8(141)
+    e8(116)
+    e8(36)
+    e8(8)
+    e8(72)
+    e8(137)
+    e8(223)
+    e8(72)
+    e8(131)
+    e8(199)
+    e8(8)
+    e8(72)
+    e8(49)
+    e8(201)
+    loop1 = here()
+    e8(72)
+    e8(57)
+    e8(193)
+    e8(15)
+    e8(141)
+    done = here()
+    e32(0)
+    e8(72)
+    e8(139)
+    e8(20)
+    e8(206)
+    e8(73)
+    e8(137)
+    e8(248)
+    e8(72)
+    e8(131)
+    e8(199)
+    e8(2)
+    e8(77)
+    e8(49)
+    e8(201)
+    copy = here()
+    e8(68)
+    e8(138)
+    e8(18)
+    e8(68)
+    e8(136)
+    e8(23)
+    e8(69)
+    e8(132)
+    e8(210)
+    e8(15)
+    e8(132)
+    endstr = here()
+    e32(0)
+    e8(72)
+    e8(255)
+    e8(194)
+    e8(72)
+    e8(255)
+    e8(199)
+    e8(73)
+    e8(255)
+    e8(193)
+    e8(73)
+    e8(129)
+    e8(249)
+    e32(255)
+    e8(15)
+    e8(140)
+    e32(copy - (here() + 4))
+    patch32(endstr, here() - (endstr + 4))
+    e8(72)
+    e8(255)
+    e8(199)
+    e8(102)
+    e8(69)
+    e8(137)
+    e8(8)
+    e8(72)
+    e8(255)
+    e8(193)
+    e8(233)
+    e32(loop1 - (here() + 4))
+    patch32(done, here() - (done + 4))
+}
+
+fn emit_out_i64 {
+    out_i64_off = here()
+    e8(85)
+    e8(72)
+    e8(137)
+    e8(229)
+    e8(72)
+    e8(131)
+    e8(236)
+    e8(64)
+    e8(72)
+    e8(133)
+    e8(192)
+    e8(15)
+    e8(137)
+    jns = here()
+    e32(0)
+    e8(80)
+    e8(106)
+    e8(45)
+    e8(72)
+    e8(137)
+    e8(230)
+    e8(72)
+    e8(199)
+    e8(194)
+    e32(1)
+    emit_write()
+    e8(72)
+    e8(131)
+    e8(196)
+    e8(8)
+    e8(88)
+    e8(72)
+    e8(247)
+    e8(216)
+    patch32(jns, here() - (jns + 4))
+    e8(72)
+    e8(133)
+    e8(192)
+    e8(15)
+    e8(133)
+    jnz = here()
+    e32(0)
+    e8(106)
+    e8(48)
+    e8(72)
+    e8(137)
+    e8(230)
+    e8(72)
+    e8(199)
+    e8(194)
+    e32(1)
+    emit_write()
+    e8(72)
+    e8(131)
+    e8(196)
+    e8(8)
+    e8(233)
+    done = here()
+    e32(0)
+    patch32(jnz, here() - (jnz + 4))
+    e8(72)
+    e8(137)
+    e8(230)
+    e8(72)
+    e8(131)
+    e8(198)
+    e8(48)
+    e8(72)
+    e8(49)
+    e8(201)
+    loop1 = here()
+    e8(72)
+    e8(49)
+    e8(210)
+    e8(72)
+    e8(199)
+    e8(195)
+    e32(10)
+    e8(72)
+    e8(247)
+    e8(243)
+    e8(128)
+    e8(194)
+    e8(48)
+    e8(72)
+    e8(255)
+    e8(206)
+    e8(136)
+    e8(22)
+    e8(72)
+    e8(255)
+    e8(193)
+    e8(72)
+    e8(133)
+    e8(192)
+    e8(15)
+    e8(133)
+    e32(loop1 - (here() + 4))
+    e8(72)
+    e8(137)
+    e8(202)
+    emit_write()
+    patch32(done, here() - (done + 4))
+    e8(72)
+    e8(137)
+    e8(236)
+    e8(93)
+    e8(195)
+}
+
+fn emit_arg_helpers {
+    arglen_off = here()
+    e8(72)
+    e8(139)
+    e8(68)
+    e8(36)
+    e8(8)
+    e8(72)
+    e8(187)
+    e64(6291456 + 983048)
+    e8(72)
+    e8(49)
+    e8(201)
+    w1 = here()
+    e8(72)
+    e8(57)
+    e8(193)
+    e8(15)
+    e8(141)
+    d1 = here()
+    e32(0)
+    e8(15)
+    e8(183)
+    e8(19)
+    e8(72)
+    e8(131)
+    e8(195)
+    e8(2)
+    e8(72)
+    e8(1)
+    e8(211)
+    e8(72)
+    e8(255)
+    e8(195)
+    e8(72)
+    e8(255)
+    e8(193)
+    e8(233)
+    e32(w1 - (here() + 4))
+    patch32(d1, here() - (d1 + 4))
+    e8(15)
+    e8(183)
+    e8(3)
+    e8(195)
+
+    argbyte_off = here()
+    e8(72)
+    e8(139)
+    e8(68)
+    e8(36)
+    e8(16)
+    e8(72)
+    e8(187)
+    e64(6291456 + 983048)
+    e8(72)
+    e8(49)
+    e8(201)
+    w2 = here()
+    e8(72)
+    e8(57)
+    e8(193)
+    e8(15)
+    e8(141)
+    d2 = here()
+    e32(0)
+    e8(15)
+    e8(183)
+    e8(19)
+    e8(72)
+    e8(131)
+    e8(195)
+    e8(2)
+    e8(72)
+    e8(1)
+    e8(211)
+    e8(72)
+    e8(255)
+    e8(195)
+    e8(72)
+    e8(255)
+    e8(193)
+    e8(233)
+    e32(w2 - (here() + 4))
+    patch32(d2, here() - (d2 + 4))
+    e8(72)
+    e8(139)
+    e8(76)
+    e8(36)
+    e8(8)
+    e8(72)
+    e8(131)
+    e8(195)
+    e8(2)
+    e8(72)
+    e8(1)
+    e8(203)
+    e8(72)
+    e8(15)
+    e8(182)
+    e8(3)
+    e8(195)
+}
+
+fn compile_fn {
+    next()
+    when kind() != 2 { fail(60) }
+    n = copy_nm()
+    next()
+    add_fn(nm, n)
+    nl = 0
+    in_fn = 1
+    nret = 0
+    np = 0
+    loop {
+        when kind() != 2 { break }
+        when np >= 6 { fail(61) }
+        pn = copy_nm()
+        add_local(nm, pn)
+        i = 0
+        loop {
+            when i >= pn { break }
+            poke(path + np * 24 + i, nm[i])
+            i = i + 1
+        }
+        poke(path + np * 24 + 23, pn)
+        np = np + 1
+        next()
+    }
+    emit_prologue()
+    i = 0
+    loop {
+        when i >= np { break }
+        when i == 0 {
+            e8(72)
+            e8(137)
+            e8(248)
+        }
+        otherwise {
+            when i == 1 {
+                e8(72)
+                e8(137)
+                e8(240)
+            }
+            otherwise {
+                when i == 2 {
+                    e8(72)
+                    e8(137)
+                    e8(208)
+                }
+                otherwise {
+                    when i == 3 {
+                        e8(72)
+                        e8(137)
+                        e8(200)
+                    }
+                    otherwise {
+                        when i == 4 {
+                            e8(76)
+                            e8(137)
+                            e8(192)
+                        }
+                        otherwise {
+                            e8(76)
+                            e8(137)
+                            e8(200)
+                        }
+                    }
+                }
+            }
+        }
+        j = 0
+        pn = peek(path + i * 24 + 23)
+        loop {
+            when j >= pn { break }
+            nm[j] = peek(path + i * 24 + j)
+            j = j + 1
+        }
+        store_name(nm, pn)
+        i = i + 1
+    }
+    parse_block()
+    mov_rax_imm(0)
+    e8(233)
+    store64(rfx, nret, here())
+    nret = nret + 1
+    e32(0)
+    epi = here()
+    i = 0
+    loop {
+        when i >= nret { break }
+        at = load64(rfx, i)
+        patch32(at, epi - (at + 4))
+        i = i + 1
+    }
+    emit_epilogue()
+    in_fn = 0
+}
+
+fn prescan_globals {
+    save = ti
+    ti = 0
+    depth = 0
+    loop {
+        skip_nl()
+        when kind() == 0 { break }
+        when kind() == 21 { depth = depth + 1 }
+        when kind() == 22 { depth = depth - 1 }
+        when depth == 0 {
+            when kind() == 2 {
+                when kw_buf() {
+                    next()
+                    when kind() == 2 {
+                        n = copy_nm()
+                        add_global(nm, n)
+                    }
+                }
+                otherwise {
+                    n = copy_nm()
+                    next()
+                    when kind() == 10 { add_global(nm, n) }
+                    ti = ti - 1
+                }
+            }
+        }
+        next()
+    }
+    ti = save
+}
+
+fn compile_all {
+    emit_pack()
+    e8(233)
+    jmp_main = here()
+    e32(0)
+    emit_out_i64()
+    emit_arg_helpers()
+    ti = 0
+    loop {
+        skip_nl()
+        when kind() == 0 { break }
+        when kind() == 2 {
+            when kw_fn() {
+                compile_fn()
+            }
+            otherwise { skip_stmt_or_block() }
+        }
+        otherwise { skip_stmt_or_block() }
+    }
+    main_off = here()
+    patch32(jmp_main, main_off - (jmp_main + 4))
+    in_fn = 0
+    nl = 0
+    emit_prologue()
+    ti = 0
+    loop {
+        skip_nl()
+        when kind() == 0 { break }
+        parse_stmt()
+    }
+    e8(72)
+    e8(49)
+    e8(255)
+    mov_rax_imm(60)
+    e8(15)
+    e8(5)
+}
+
+fn patch_all {
+    i = 0
+    loop {
+        when i >= nc { break }
+        at = load64(917504, i * 2)
+        b = load64(917504, i * 2 + 1)
+        target = 0
+        found = 0
+        when b == 1 {
+            target = out_i64_off
+            found = 1
+        }
+        when b == 2 {
+            target = arglen_off
+            found = 1
+        }
+        when b == 3 {
+            target = argbyte_off
+            found = 1
+        }
+        when b == 0 {
+            n = c_len(i)
+            j = 0
+            loop {
+                when j >= n { break }
+                nm[j] = peek(950272 + i * 24 + j)
+                j = j + 1
+            }
+            fi = find_fn(nm, n)
+            when fi >= 0 {
+                target = load64(foff, fi)
+                found = 1
+            }
+        }
+        when found == 0 { fail(70) }
+        patch32(at, target - (at + 4))
+        i = i + 1
+    }
+    i = 0
+    loop {
+        when i >= ns { break }
+        at = load64(sat, i)
+        off = load64(soff, i)
+        addr = 4198400 + code_n + off
+        j = 0
+        v = addr
+        loop {
+            when j >= 8 { break }
+            code[at + j] = u8(v)
+            v = asr8(v)
+            j = j + 1
+        }
+        i = i + 1
+    }
+}
+
+fn put16 off v {
+    hdr[off] = u8(v)
+    hdr[off + 1] = u8(asr8(v))
+}
+
+fn put32 off v {
+    hdr[off] = u8(v)
+    v = asr8(v)
+    hdr[off + 1] = u8(v)
+    v = asr8(v)
+    hdr[off + 2] = u8(v)
+    v = asr8(v)
+    hdr[off + 3] = u8(v)
+}
+
+fn put64 off v {
+    i = 0
+    loop {
+        when i >= 8 { break }
+        hdr[off + i] = u8(v)
+        v = asr8(v)
+        i = i + 1
+    }
+}
+
+fn write_zeros fd n {
+    i = 0
+    loop {
+        when i >= 4096 { break }
+        zpad[i] = 0
+        i = i + 1
+    }
+    loop {
+        when n <= 0 { break }
+        m = n
+        when m > 4096 { m = 4096 }
+        syscall.write(fd, zpad, m)
+        n = n - m
+    }
+}
+
+fn write_elf fd {
+    rx = code_n + ro_n
+    rw = 4096 + rx
+    when (rw % 4096) != 0 { rw = rw + (4096 - (rw % 4096)) }
+    i = 0
+    loop {
+        when i >= 256 { break }
+        hdr[i] = 0
+        i = i + 1
+    }
+    hdr[0] = 127
+    hdr[1] = 69
+    hdr[2] = 76
+    hdr[3] = 70
+    hdr[4] = 2
+    hdr[5] = 1
+    hdr[6] = 1
+    put16(16, 2)
+    put16(18, 62)
+    put32(20, 1)
+    put64(24, 4198400)
+    put64(32, 64)
+    put16(52, 64)
+    put16(54, 56)
+    put16(56, 2)
+    put32(64, 1)
+    put32(68, 5)
+    put64(72, 4096)
+    put64(80, 4198400)
+    put64(88, 4198400)
+    put64(96, rx)
+    put64(104, rx)
+    put64(112, 4096)
+    put32(120, 1)
+    put32(124, 6)
+    put64(128, rw)
+    put64(136, 6291456)
+    put64(144, 6291456)
+    put64(152, 0)
+    put64(160, 1048576)
+    put64(168, 4096)
+    syscall.write(fd, hdr, 176)
+    write_zeros(fd, 4096 - 176)
+    syscall.write(fd, code, code_n)
+    syscall.write(fd, ro, ro_n)
+    write_zeros(fd, rw - 4096 - rx)
+}
+
+fn copy_arg idx dest {
+    n = arglen(idx)
+    i = 0
+    loop {
+        when i >= n { break }
+        poke(dest + i, argbyte(idx, i))
+        i = i + 1
+    }
+    poke(dest + n, 0)
+    -> n
+}
+
+
+e32(0 - 37)
+out code_n
+out code[0]
+out code[1]
+out code[2]
+out code[3]

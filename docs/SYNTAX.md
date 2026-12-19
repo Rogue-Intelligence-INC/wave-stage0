@@ -1,0 +1,109 @@
+# Wave Syntax
+
+当前实现的语法。完整语义见 `SPEC.md`。
+
+## 记号
+
+- 换行结束语句
+- 空格与 Tab 分隔
+- `#` 起到行尾是注释
+- 整数：十进制或 `0x` 十六进制
+- 浮点：带小数点，例如 `3.14`
+- 字符串：`"hello"`，支持 `\n` `\t` `\r` `\\` `\"` `\xHH`
+
+## 语句
+
+```
+x = expr
+a[i] = expr
+o.x = expr
+out "text"
+out expr
+emit expr
+byte(expr)
+putchar(expr)
+buf name size
+poke(addr, val)
+peek(addr)
+when cond { ... }
+when cond { ... } otherwise { ... }
+loop { ... }
+break
+-> expr
+return expr
+fn name params { ... }
+name(args)
+obj.method(args)
+unified { i: v  e: v  r: v }
+fate on
+fate off
+limit N
+use path
+db name
+db name hint="cache"
+data -> transform -> output
+draw.rect x y w h color
+draw.circle x y r color
+draw.line x1 y1 x2 y2 color
+draw.text x y text color
+draw.render
+draw.save "file.ppm"
+window.create("title", w, h)
+window.show
+component.button("id", x, y, w, h, "text")
+component.input("id", x, y, w, h)
+gui.render_all
+on.click target { ... }
+keep
+keep.stop()
+gpu on
+gpu off
+gpu.rule orbital entropy op add size 256
+```
+
+## 表达式
+
+优先级从高到低：
+
+1. 原子：整数、浮点、字符串、数组、对象、名字、调用、`(expr)`
+2. 后缀：`expr[index]`、`expr.field`、`expr.length`、`expr.method(args)`
+3. `*` `/` `%`
+4. `+` `-`
+5. `==` `!=` `<` `>` `<=` `>=`
+6. `&&`
+7. `||`
+
+## 调用
+
+普通调用必须带括号：`add(10, 20)`。  
+方法调用：`users.put("a", 1)`。  
+`draw` / `window` / `component` / `button` 也接受空格参数：
+
+```wave
+draw.rect 0 0 8 8 255
+window.size 32 32
+button btn_ok "OK" 2 2 12 8 0x2ECC71
+```
+
+## 返回与管道
+
+语句开头：
+
+```wave
+-> n + 1
+return n + 1
+```
+
+语句中间：
+
+```wave
+data -> transform -> output
+```
+
+## 保留开头
+
+这些名字作为语句开头时进入对应语言或运行时路径：
+
+`fn` `when` `loop` `break` `return` `out` `emit` `byte` `buf` `peek` `poke` `unified` `fate` `limit` `gpu` `use` `db` `keep` `draw` `gui` `graphics` `window` `component` `button` `on` `event`
+
+`platform` `compat` `bridge` 属于操作系统层。

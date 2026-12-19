@@ -1,0 +1,11 @@
+buf lnm 64
+lnm[0] = 97
+fn name_eq aoff alen boff blen {
+    when alen != blen { -> 0 }
+    -> 1
+}
+fn f i {
+    out name_eq(lnm + i * 24, 1, lnm, 1)
+}
+f(0)
+out 7

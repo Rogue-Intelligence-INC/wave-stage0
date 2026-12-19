@@ -1,0 +1,5 @@
+o = {inner: {v: 3}}
+out o.inner.v
+a = [1, 2]
+a[0] = [8, 9]
+out a[0][1]

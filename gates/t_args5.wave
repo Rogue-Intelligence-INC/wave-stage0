@@ -1,0 +1,4 @@
+fn f a b c d e {
+    -> a + b + c + d + e
+}
+out f(1, 2, 3, 4, 5)

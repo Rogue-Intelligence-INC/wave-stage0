@@ -1,0 +1,9 @@
+v = 1
+v = "hi"
+out v
+v = [1, 2]
+out v
+v = {n: 3}
+out v.n
+out 1 && 2
+out 0 || "ok"

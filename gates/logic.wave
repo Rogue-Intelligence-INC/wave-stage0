@@ -1,0 +1,4 @@
+when 1 && 1 { out "and\n" } otherwise { out "noand\n" }
+when 0 || 1 { out "or\n" } otherwise { out "noor\n" }
+when 0 && 1 { out "bad\n" } otherwise { out "short\n" }
+when 1 || 0 { out "keep\n" } otherwise { out "drop\n" }

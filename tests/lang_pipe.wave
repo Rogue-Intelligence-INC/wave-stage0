@@ -1,0 +1,11 @@
+fn transform n {
+    -> n + 1
+}
+
+fn output n {
+    -> n * 2
+}
+
+data = 100
+data -> transform -> output
+out data

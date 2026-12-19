@@ -1,0 +1,7 @@
+w = window.create("t", 32, 32)
+component.button("btn1", 2, 2, 12, 8, "OK")
+component.input("in1", 2, 14, 16, 8)
+gui.render_all
+out w.width
+out w.height
+out draw.get(2, 2)

@@ -1,0 +1,5 @@
+o = {}
+o.x = 1
+o.y = 2
+out o.x
+out o.y

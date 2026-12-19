@@ -1,0 +1,7 @@
+rows = []
+rows[0] = {name: "ann", score: 9}
+rows[1] = {name: "bob", score: 7}
+out rows[0].name
+out rows[1].score
+grid = [[1, 2], [3, 4]]
+out grid[1][0]

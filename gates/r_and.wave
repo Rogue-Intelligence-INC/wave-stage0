@@ -1,0 +1,4 @@
+x = 3
+when x > 1 {
+    when x < 5 { out "yes" }
+}

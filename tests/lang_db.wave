@@ -1,0 +1,9 @@
+db users
+users.put("a", 7)
+users.put("b", 9)
+out users.get("a")
+out users.count
+users.del("a")
+out users.get("a")
+out users.count
+out db.all.length

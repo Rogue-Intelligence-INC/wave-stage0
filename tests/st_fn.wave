@@ -1,0 +1,9 @@
+fn add x y {
+    -> x + y
+}
+fn fact n {
+    when n <= 1 { -> 1 }
+    -> n * fact(n - 1)
+}
+out add(10, 20)
+out fact(5)

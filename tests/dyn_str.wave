@@ -1,0 +1,7 @@
+a = "Wa"
+b = "ve"
+s = a + b
+out s
+out len(s)
+when s == "Wave" { out "eq\n" } otherwise { out "ne\n" }
+when "ab" < "ac" { out "lt\n" } otherwise { out "ge\n" }

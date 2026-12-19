@@ -1,0 +1,5 @@
+buf b 16
+n = syscall.read(0, b, 15)
+out n
+byte(b[0])
+byte(10)

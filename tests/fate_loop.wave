@@ -1,0 +1,12 @@
+fate on
+limit 80
+s = 0
+i = 0
+loop {
+    when i >= 32 { break }
+    s = s + i
+    i = i + 1
+}
+out s
+when fate.ticks() > 0 { out "tick\n" }
+when fate.collapsed() { out "collapsed\n" }

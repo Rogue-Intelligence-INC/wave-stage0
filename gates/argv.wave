@@ -1,0 +1,5 @@
+out argc()
+out arglen(1)
+byte(argbyte(1, 0))
+byte(argbyte(1, 1))
+byte(10)

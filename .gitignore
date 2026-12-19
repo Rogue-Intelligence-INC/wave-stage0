@@ -1,0 +1,11 @@
+*.exe
+*.pdb
+*.obj
+*.o
+*.elf
+*.bin
+*.ppm
+wave
+out/
+gates/tmp.txt
+.DS_Store

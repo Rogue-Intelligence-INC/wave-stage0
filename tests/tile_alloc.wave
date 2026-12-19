@@ -1,0 +1,7 @@
+a = tile.alloc(16)
+poke(a, 65)
+out peek(a)
+out tile.pools()
+when tile.used() >= 16 { out "used\n" }
+tile.free(a, 16)
+out tile.used()

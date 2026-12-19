@@ -1,0 +1,4 @@
+o = {x: 7}
+o.x = 9
+out o.x
+out o["x"]

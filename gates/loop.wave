@@ -1,0 +1,6 @@
+i = 0
+loop {
+    when i >= 3 { break }
+    out i
+    i = i + 1
+}

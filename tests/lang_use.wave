@@ -1,0 +1,3 @@
+use tests/lang_use_lib
+use rules/db
+out add1(41)

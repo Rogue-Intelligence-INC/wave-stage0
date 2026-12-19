@@ -1,0 +1,35 @@
+buf code 32
+code_n = 0
+
+fn u8 v {
+    b = v - (v / 256) * 256
+    when b < 0 { b = b + 256 }
+    -> b
+}
+
+fn asr8 v {
+    when v >= 0 { -> v / 256 }
+    -> 0 - ((0 - v + 255) / 256)
+}
+
+fn e8 b {
+    code[code_n] = u8(b)
+    code_n = code_n + 1
+}
+
+fn e32 v {
+    e8(v)
+    v = asr8(v)
+    e8(v)
+    v = asr8(v)
+    e8(v)
+    v = asr8(v)
+    e8(v)
+}
+
+e32(0 - 37)
+out code_n
+out code[0]
+out code[1]
+out code[2]
+out code[3]

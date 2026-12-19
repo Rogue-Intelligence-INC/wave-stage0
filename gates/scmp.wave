@@ -1,0 +1,4 @@
+when "ab" < "ac" { out "lt\n" } otherwise { out "nolt\n" }
+when "b" > "a" { out "gt\n" } otherwise { out "nogt\n" }
+when "aa" <= "aa" { out "le\n" } otherwise { out "nole\n" }
+when "a" < "aa" { out "pre\n" } otherwise { out "nopre\n" }

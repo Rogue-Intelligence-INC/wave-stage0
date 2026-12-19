@@ -1,0 +1,8 @@
+buf code 16
+fn patch32 at v {
+    code[at] = v
+    code[at + 1] = v + 1
+}
+patch32(2, 65)
+out code[2]
+out code[3]

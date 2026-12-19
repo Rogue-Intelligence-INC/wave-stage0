@@ -1,0 +1,6 @@
+a = [[1, 2], [3, 4]]
+a[1][0] = 9
+out a[1][0]
+rows = [{score: 1}]
+rows[0].score = 5
+out rows[0].score

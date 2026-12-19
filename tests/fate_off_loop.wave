@@ -1,0 +1,11 @@
+fate off
+s = 0
+i = 0
+loop {
+    when i >= 8 { break }
+    s = s + i
+    i = i + 1
+}
+out s
+out fate.on()
+out fate.collapsed()

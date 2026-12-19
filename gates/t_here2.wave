@@ -1,0 +1,15 @@
+code_n = 10
+fn here {
+    -> code_n
+}
+fn e32 v {
+    out v
+}
+out here()
+e32(here())
+fn emit {
+    out here()
+    e32(here())
+    e32(here() + 4)
+}
+emit()

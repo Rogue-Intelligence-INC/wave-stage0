@@ -1,0 +1,1007 @@
+#include "wave.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+static void skip_nl(Lexer *L) {
+    while (L->tok.kind == TK_NL) lex_next(L);
+}
+
+static int is_kw(Lexer *L, const char *s) {
+    return L->tok.kind == TK_IDENT && strcmp(L->tok.text, s) == 0;
+}
+
+static void expect(Lexer *L, TokKind k, const char *what) {
+    if (L->tok.kind != k) die("line %d: expected %s", L->tok.line, what);
+    lex_next(L);
+}
+
+static void end_stmt(Lexer *L) {
+    if (L->tok.kind == TK_NL || L->tok.kind == TK_EOF || L->tok.kind == TK_RBRACE) return;
+    die("line %d: expected end of statement", L->tok.line);
+}
+
+static Expr *parse_expr(Lexer *L);
+static void skip_nl(Lexer *L);
+
+static Expr *new_ex(ExKind k, int line) {
+    Expr *e = xmalloc(sizeof(Expr));
+    e->kind = k;
+    e->line = line;
+    return e;
+}
+
+static void add_item(Expr *e, Expr *item) {
+    if (e->nitems >= WAVE_MAX_ITEMS) die("line %d: too many items", e->line);
+    e->items = realloc(e->items, (size_t)(e->nitems + 1) * sizeof(Expr *));
+    if (!e->items) die("out of memory");
+    e->items[e->nitems++] = item;
+}
+
+static Expr *parse_postfix(Lexer *L, Expr *e) {
+    for (;;) {
+        if (L->tok.kind == TK_LBRACK) {
+            int line = L->tok.line;
+            lex_next(L);
+            Expr *n = new_ex(EX_INDEX, line);
+            n->a = e;
+            n->b = parse_expr(L);
+            expect(L, TK_RBRACK, "]");
+            e = n;
+            continue;
+        }
+        if (L->tok.kind == TK_DOT) {
+            int line = L->tok.line;
+            lex_next(L);
+            if (L->tok.kind != TK_IDENT) die("line %d: expected field name", line);
+            char field[WAVE_MAX_NAME];
+            strncpy(field, L->tok.text, WAVE_MAX_NAME - 1);
+            field[WAVE_MAX_NAME - 1] = 0;
+            lex_next(L);
+            if (L->tok.kind == TK_LPAREN) {
+                Expr *n = new_ex(EX_MCALL, line);
+                n->a = e;
+                strncpy(n->name, field, WAVE_MAX_NAME - 1);
+                lex_next(L);
+                if (L->tok.kind != TK_RPAREN) {
+                    for (;;) {
+                        if (n->nargs >= WAVE_MAX_ARGS) die("line %d: too many args", line);
+                        n->args[n->nargs++] = parse_expr(L);
+                        if (L->tok.kind == TK_COMMA) {
+                            lex_next(L);
+                            continue;
+                        }
+                        break;
+                    }
+                }
+                expect(L, TK_RPAREN, ")");
+                e = n;
+                continue;
+            }
+            Expr *n = new_ex(EX_DOT, line);
+            n->a = e;
+            strncpy(n->name, field, WAVE_MAX_NAME - 1);
+            e = n;
+            continue;
+        }
+        break;
+    }
+    return e;
+}
+
+static Expr *parse_primary(Lexer *L) {
+    Token t = L->tok;
+    if (t.kind == TK_INT) {
+        Expr *e = new_ex(EX_INT, t.line);
+        e->ival = t.ival;
+        lex_next(L);
+        return e;
+    }
+    if (t.kind == TK_FLOAT) {
+        Expr *e = new_ex(EX_FLOAT, t.line);
+        e->fval = t.fval;
+        lex_next(L);
+        return e;
+    }
+    if (t.kind == TK_STR) {
+        Expr *e = new_ex(EX_STR, t.line);
+        e->str = t.str;
+        e->ival = t.ival;
+        lex_next(L);
+        return e;
+    }
+    if (t.kind == TK_LBRACK) {
+        Expr *e = new_ex(EX_ARRAY, t.line);
+        lex_next(L);
+        skip_nl(L);
+        if (L->tok.kind != TK_RBRACK) {
+            for (;;) {
+                add_item(e, parse_expr(L));
+                skip_nl(L);
+                if (L->tok.kind == TK_COMMA) {
+                    lex_next(L);
+                    skip_nl(L);
+                    continue;
+                }
+                break;
+            }
+        }
+        expect(L, TK_RBRACK, "]");
+        return e;
+    }
+    if (t.kind == TK_LBRACE) {
+        Expr *e = new_ex(EX_OBJECT, t.line);
+        lex_next(L);
+        skip_nl(L);
+        if (L->tok.kind != TK_RBRACE) {
+            for (;;) {
+                if (L->tok.kind != TK_IDENT) die("line %d: expected object key", L->tok.line);
+                if (e->nitems >= WAVE_MAX_ITEMS) die("line %d: too many fields", e->line);
+                strncpy(e->keys[e->nitems], L->tok.text, WAVE_MAX_NAME - 1);
+                lex_next(L);
+                if (L->tok.kind == TK_COLON) lex_next(L);
+                add_item(e, parse_expr(L));
+                skip_nl(L);
+                if (L->tok.kind == TK_COMMA) {
+                    lex_next(L);
+                    skip_nl(L);
+                    continue;
+                }
+                break;
+            }
+        }
+        expect(L, TK_RBRACE, "}");
+        return e;
+    }
+    if (t.kind == TK_LPAREN) {
+        lex_next(L);
+        Expr *e = parse_expr(L);
+        expect(L, TK_RPAREN, ")");
+        return e;
+    }
+    if (t.kind == TK_IDENT) {
+        char name[WAVE_MAX_NAME];
+        strncpy(name, t.text, WAVE_MAX_NAME - 1);
+        int line = t.line;
+        lex_next(L);
+        if (strcmp(name, "syscall") == 0 && L->tok.kind == TK_DOT) {
+            lex_next(L);
+            if (L->tok.kind != TK_IDENT) die("line %d: expected syscall name", line);
+            Expr *e = new_ex(EX_CALL, line);
+            snprintf(e->name, WAVE_MAX_NAME, "syscall.%s", L->tok.text);
+            lex_next(L);
+            expect(L, TK_LPAREN, "(");
+            if (L->tok.kind != TK_RPAREN) {
+                for (;;) {
+                    if (e->nargs >= WAVE_MAX_ARGS) die("line %d: too many args", line);
+                    if (L->tok.kind == TK_STR) {
+                        Expr *s = new_ex(EX_STR, L->tok.line);
+                        s->str = L->tok.str;
+                        s->ival = L->tok.ival;
+                        e->args[e->nargs++] = s;
+                        lex_next(L);
+                    } else {
+                        e->args[e->nargs++] = parse_expr(L);
+                    }
+                    if (L->tok.kind == TK_COMMA) {
+                        lex_next(L);
+                        continue;
+                    }
+                    break;
+                }
+            }
+            expect(L, TK_RPAREN, ")");
+            return e;
+        }
+        if (strcmp(name, "peek") == 0 && L->tok.kind == TK_LPAREN) {
+            lex_next(L);
+            Expr *e = new_ex(EX_PEEK, line);
+            e->a = parse_expr(L);
+            expect(L, TK_RPAREN, ")");
+            return e;
+        }
+        if (strcmp(name, "peek64") == 0 && L->tok.kind == TK_LPAREN) {
+            lex_next(L);
+            Expr *e = new_ex(EX_PEEK64, line);
+            e->a = parse_expr(L);
+            expect(L, TK_RPAREN, ")");
+            return e;
+        }
+        if (strcmp(name, "tile") == 0 && L->tok.kind == TK_DOT) {
+            lex_next(L);
+            if (L->tok.kind != TK_IDENT) die("line %d: expected tile name", line);
+            Expr *e = new_ex(EX_CALL, line);
+            snprintf(e->name, WAVE_MAX_NAME, "tile.%s", L->tok.text);
+            lex_next(L);
+            expect(L, TK_LPAREN, "(");
+            if (L->tok.kind != TK_RPAREN) {
+                for (;;) {
+                    if (e->nargs >= WAVE_MAX_ARGS) die("line %d: too many args", line);
+                    e->args[e->nargs++] = parse_expr(L);
+                    if (L->tok.kind == TK_COMMA) {
+                        lex_next(L);
+                        continue;
+                    }
+                    break;
+                }
+            }
+            expect(L, TK_RPAREN, ")");
+            return e;
+        }
+        if (strcmp(name, "fate") == 0 && L->tok.kind == TK_DOT) {
+            lex_next(L);
+            if (L->tok.kind != TK_IDENT) die("line %d: expected fate name", line);
+            Expr *e = new_ex(EX_CALL, line);
+            snprintf(e->name, WAVE_MAX_NAME, "fate.%s", L->tok.text);
+            lex_next(L);
+            expect(L, TK_LPAREN, "(");
+            expect(L, TK_RPAREN, ")");
+            return e;
+        }
+        if (strcmp(name, "db") == 0 && L->tok.kind == TK_DOT) {
+            lex_next(L);
+            if (L->tok.kind != TK_IDENT) die("line %d: expected db name", line);
+            Expr *e = new_ex(EX_CALL, line);
+            snprintf(e->name, WAVE_MAX_NAME, "db.%s", L->tok.text);
+            lex_next(L);
+            if (L->tok.kind == TK_LPAREN) {
+                lex_next(L);
+                if (L->tok.kind != TK_RPAREN) {
+                    for (;;) {
+                        if (e->nargs >= WAVE_MAX_ARGS) die("line %d: too many args", line);
+                        e->args[e->nargs++] = parse_expr(L);
+                        if (L->tok.kind == TK_COMMA) {
+                            lex_next(L);
+                            continue;
+                        }
+                        break;
+                    }
+                }
+                expect(L, TK_RPAREN, ")");
+            }
+            return e;
+        }
+        if (strcmp(name, "db") == 0 && L->tok.kind == TK_LPAREN) {
+            lex_next(L);
+            Expr *e = new_ex(EX_CALL, line);
+            strcpy(e->name, "db.create");
+            if (L->tok.kind != TK_RPAREN) {
+                for (;;) {
+                    if (e->nargs >= WAVE_MAX_ARGS) die("line %d: too many args", line);
+                    e->args[e->nargs++] = parse_expr(L);
+                    if (L->tok.kind == TK_COMMA) {
+                        lex_next(L);
+                        continue;
+                    }
+                    break;
+                }
+            }
+            expect(L, TK_RPAREN, ")");
+            return e;
+        }
+        if (strcmp(name, "gpu") == 0 && L->tok.kind == TK_DOT) {
+            lex_next(L);
+            if (L->tok.kind != TK_IDENT) die("line %d: expected gpu name", line);
+            Expr *e = new_ex(EX_CALL, line);
+            snprintf(e->name, WAVE_MAX_NAME, "gpu.%s", L->tok.text);
+            lex_next(L);
+            expect(L, TK_LPAREN, "(");
+            if (L->tok.kind != TK_RPAREN) {
+                for (;;) {
+                    if (e->nargs >= WAVE_MAX_ARGS) die("line %d: too many args", line);
+                    e->args[e->nargs++] = parse_expr(L);
+                    if (L->tok.kind == TK_COMMA) {
+                        lex_next(L);
+                        continue;
+                    }
+                    break;
+                }
+            }
+            expect(L, TK_RPAREN, ")");
+            return e;
+        }
+        if (L->tok.kind == TK_LPAREN) {
+            lex_next(L);
+            Expr *e = new_ex(EX_CALL, line);
+            strncpy(e->name, name, WAVE_MAX_NAME - 1);
+            if (L->tok.kind != TK_RPAREN) {
+                for (;;) {
+                    if (e->nargs >= WAVE_MAX_ARGS) die("line %d: too many args", line);
+                    e->args[e->nargs++] = parse_expr(L);
+                    if (L->tok.kind == TK_COMMA) {
+                        lex_next(L);
+                        continue;
+                    }
+                    break;
+                }
+            }
+            expect(L, TK_RPAREN, ")");
+            return e;
+        }
+        Expr *e = new_ex(EX_VAR, line);
+        strncpy(e->name, name, WAVE_MAX_NAME - 1);
+        return e;
+    }
+    die("line %d: expected expression", t.line);
+    return NULL;
+}
+
+static Expr *parse_unary(Lexer *L) {
+    if (L->tok.kind == TK_MINUS) {
+        int line = L->tok.line;
+        lex_next(L);
+        Expr *e = new_ex(EX_UNARY, line);
+        strcpy(e->op, "-");
+        e->a = parse_unary(L);
+        return e;
+    }
+    return parse_postfix(L, parse_primary(L));
+}
+
+static Expr *parse_mul(Lexer *L) {
+    Expr *e = parse_unary(L);
+    while (L->tok.kind == TK_STAR || L->tok.kind == TK_SLASH || L->tok.kind == TK_PERCENT) {
+        Expr *n = new_ex(EX_BIN, L->tok.line);
+        n->op[0] = L->tok.kind == TK_STAR ? '*' : (L->tok.kind == TK_SLASH ? '/' : '%');
+        lex_next(L);
+        n->a = e;
+        n->b = parse_unary(L);
+        e = n;
+    }
+    return e;
+}
+
+static Expr *parse_add(Lexer *L) {
+    Expr *e = parse_mul(L);
+    while (L->tok.kind == TK_PLUS || L->tok.kind == TK_MINUS) {
+        Expr *n = new_ex(EX_BIN, L->tok.line);
+        n->op[0] = L->tok.kind == TK_PLUS ? '+' : '-';
+        lex_next(L);
+        n->a = e;
+        n->b = parse_mul(L);
+        e = n;
+    }
+    return e;
+}
+
+static Expr *parse_cmp(Lexer *L) {
+    Expr *e = parse_add(L);
+    while (L->tok.kind == TK_EQEQ || L->tok.kind == TK_NE || L->tok.kind == TK_LT ||
+           L->tok.kind == TK_GT || L->tok.kind == TK_LE || L->tok.kind == TK_GE) {
+        Expr *n = new_ex(EX_BIN, L->tok.line);
+        if (L->tok.kind == TK_EQEQ) strcpy(n->op, "==");
+        else if (L->tok.kind == TK_NE) strcpy(n->op, "!=");
+        else if (L->tok.kind == TK_LT) strcpy(n->op, "<");
+        else if (L->tok.kind == TK_GT) strcpy(n->op, ">");
+        else if (L->tok.kind == TK_LE) strcpy(n->op, "<=");
+        else strcpy(n->op, ">=");
+        lex_next(L);
+        n->a = e;
+        n->b = parse_add(L);
+        e = n;
+    }
+    return e;
+}
+
+static Expr *parse_and(Lexer *L) {
+    Expr *e = parse_cmp(L);
+    while (L->tok.kind == TK_AND) {
+        Expr *n = new_ex(EX_BIN, L->tok.line);
+        strcpy(n->op, "&&");
+        lex_next(L);
+        n->a = e;
+        n->b = parse_cmp(L);
+        e = n;
+    }
+    return e;
+}
+
+static Expr *parse_expr(Lexer *L) {
+    Expr *e = parse_and(L);
+    while (L->tok.kind == TK_OR) {
+        Expr *n = new_ex(EX_BIN, L->tok.line);
+        strcpy(n->op, "||");
+        lex_next(L);
+        n->a = e;
+        n->b = parse_and(L);
+        e = n;
+    }
+    return e;
+}
+
+static int is_reject(Lexer *L) {
+    return is_kw(L, "blackhole") ||
+           is_kw(L, "platform") || is_kw(L, "compat") ||
+           is_kw(L, "bridge") || is_kw(L, "MeshBrain") || is_kw(L, "MultiNova") ||
+           is_kw(L, "BaseForce") || is_kw(L, "TileQuattro");
+}
+
+static int is_lang_head(Lexer *L) {
+    return is_kw(L, "db") || is_kw(L, "use") || is_kw(L, "keep") ||
+           is_kw(L, "draw") || is_kw(L, "gui") || is_kw(L, "graphics") ||
+           is_kw(L, "window") || is_kw(L, "component") || is_kw(L, "button") ||
+           is_kw(L, "on") || is_kw(L, "layout") || is_kw(L, "shape") ||
+           is_kw(L, "render") || is_kw(L, "save") || is_kw(L, "pixel") ||
+           is_kw(L, "event") || is_kw(L, "gradient") || is_kw(L, "ui");
+}
+
+static void parse_call_args(Lexer *L, Stmt *s, int line, int names_as_str) {
+    if (L->tok.kind == TK_LPAREN) {
+        lex_next(L);
+        if (L->tok.kind != TK_RPAREN) {
+            for (;;) {
+                if (s->nargs >= WAVE_MAX_ARGS) die("line %d: too many args", line);
+                s->args[s->nargs++] = parse_expr(L);
+                if (L->tok.kind == TK_COMMA) {
+                    lex_next(L);
+                    continue;
+                }
+                break;
+            }
+        }
+        expect(L, TK_RPAREN, ")");
+        return;
+    }
+    while (L->tok.kind != TK_NL && L->tok.kind != TK_EOF && L->tok.kind != TK_RBRACE) {
+        if (s->nargs >= WAVE_MAX_ARGS) die("line %d: too many args", line);
+        if (names_as_str && L->tok.kind == TK_IDENT) {
+            Expr *e = new_ex(EX_STR, L->tok.line);
+            e->str = xstrdup(L->tok.text);
+            e->ival = (int64_t)strlen(L->tok.text);
+            s->args[s->nargs++] = e;
+            lex_next(L);
+            continue;
+        }
+        s->args[s->nargs++] = parse_expr(L);
+    }
+}
+
+static void parse_use_path(Lexer *L, Stmt *s) {
+    int n = 0;
+    s->path[0] = 0;
+    if (L->tok.kind == TK_STR) {
+        strncpy(s->path, L->tok.str, sizeof(s->path) - 1);
+        lex_next(L);
+        return;
+    }
+    if (L->tok.kind != TK_IDENT) die("line %d: expected use path", L->tok.line);
+    while (L->tok.kind == TK_IDENT || L->tok.kind == TK_SLASH || L->tok.kind == TK_DOT) {
+        const char *piece = L->tok.kind == TK_SLASH ? "/" : (L->tok.kind == TK_DOT ? "." : L->tok.text);
+        int m = (int)strlen(piece);
+        if (n + m >= (int)sizeof(s->path) - 1) die("line %d: use path too long", L->tok.line);
+        memcpy(s->path + n, piece, (size_t)m);
+        n += m;
+        s->path[n] = 0;
+        lex_next(L);
+    }
+}
+
+static int is_lvalue(Expr *e) {
+    return e && (e->kind == EX_VAR || e->kind == EX_INDEX || e->kind == EX_DOT);
+}
+
+static Stmt *new_st(StKind k, int line) {
+    Stmt *s = xmalloc(sizeof(Stmt));
+    s->kind = k;
+    s->line = line;
+    return s;
+}
+
+static void add_stmt(Program *P, Stmt *s) {
+    if (P->n >= P->cap) {
+        P->cap = P->cap ? P->cap * 2 : 16;
+        P->items = realloc(P->items, (size_t)P->cap * sizeof(Stmt *));
+        if (!P->items) die("out of memory");
+    }
+    P->items[P->n++] = s;
+}
+
+static Stmt **parse_block(Lexer *L, int *n) {
+    expect(L, TK_LBRACE, "{");
+    skip_nl(L);
+    Stmt **items = NULL;
+    int cap = 0;
+    *n = 0;
+    while (L->tok.kind != TK_RBRACE && L->tok.kind != TK_EOF) {
+        Stmt *s = NULL;
+        /* filled by parse_stmt via temporary program */
+        Program tmp = {0};
+        extern Stmt *parse_stmt(Lexer *L, Program *P);
+        s = parse_stmt(L, &tmp);
+        if (tmp.n) {
+            if (*n >= cap) {
+                cap = cap ? cap * 2 : 8;
+                items = realloc(items, (size_t)cap * sizeof(Stmt *));
+                if (!items) die("out of memory");
+            }
+            items[(*n)++] = tmp.items[0];
+            free(tmp.items);
+        }
+        skip_nl(L);
+    }
+    expect(L, TK_RBRACE, "}");
+    return items;
+}
+
+static double parse_field_val(Lexer *L) {
+    double v;
+    if (L->tok.kind == TK_FLOAT) v = L->tok.fval;
+    else if (L->tok.kind == TK_INT) {
+        if (L->tok.ival > 1 && L->tok.ival <= 1000) v = L->tok.ival / 1000.0;
+        else v = (double)L->tok.ival;
+    } else die("line %d: expected field value", L->tok.line);
+    lex_next(L);
+    if (v < 0) v = 0;
+    if (v > 1) v = 1;
+    return v;
+}
+
+Stmt *parse_stmt(Lexer *L, Program *P);
+
+static void parse_unified(Lexer *L, Program *P, Stmt *s) {
+    lex_next(L);
+    skip_nl(L);
+    expect(L, TK_LBRACE, "{");
+    skip_nl(L);
+    s->field = P->field;
+    while (L->tok.kind != TK_RBRACE && L->tok.kind != TK_EOF) {
+        if (L->tok.kind != TK_IDENT) die("line %d: expected i/e/r", L->tok.line);
+        char key[WAVE_MAX_NAME];
+        strncpy(key, L->tok.text, WAVE_MAX_NAME - 1);
+        lex_next(L);
+        if (L->tok.kind == TK_COLON) lex_next(L);
+        double v = parse_field_val(L);
+        if (strcmp(key, "i") == 0 || strcmp(key, "information_density") == 0) s->field.i = v;
+        else if (strcmp(key, "e") == 0 || strcmp(key, "entropy_gradient") == 0) s->field.e = v;
+        else if (strcmp(key, "r") == 0 || strcmp(key, "relation_strength") == 0) s->field.r = v;
+        else die("line %d: unknown unified key %s", L->tok.line, key);
+        skip_nl(L);
+    }
+    expect(L, TK_RBRACE, "}");
+    P->field = s->field;
+}
+
+Stmt *parse_stmt(Lexer *L, Program *P) {
+    skip_nl(L);
+    int line = L->tok.line;
+    if (is_kw(L, "unified")) {
+        Stmt *s = new_st(ST_UNIFIED, line);
+        parse_unified(L, P, s);
+        add_stmt(P, s);
+        end_stmt(L);
+        return s;
+    }
+    if (is_kw(L, "gpu")) {
+        lex_next(L);
+        if (is_kw(L, "on") || is_kw(L, "off")) {
+            Stmt *s = new_st(ST_GPU, line);
+            s->fate_on = is_kw(L, "on");
+            lex_next(L);
+            add_stmt(P, s);
+            end_stmt(L);
+            return s;
+        }
+        expect(L, TK_DOT, ".");
+        if (L->tok.kind != TK_IDENT) die("line %d: expected gpu name", line);
+        if (strcmp(L->tok.text, "rule") == 0) {
+            lex_next(L);
+            Stmt *s = new_st(ST_GPURULE, line);
+            strncpy(s->sys, "add", sizeof(s->sys) - 1);
+            s->size = 256;
+            while (L->tok.kind == TK_IDENT || L->tok.kind == TK_INT) {
+                if (L->tok.kind == TK_IDENT && strcmp(L->tok.text, "op") == 0) {
+                    lex_next(L);
+                    if (L->tok.kind != TK_IDENT) die("line %d: expected gpu op", line);
+                    strncpy(s->sys, L->tok.text, sizeof(s->sys) - 1);
+                    lex_next(L);
+                    continue;
+                }
+                if (L->tok.kind == TK_IDENT && strcmp(L->tok.text, "size") == 0) {
+                    lex_next(L);
+                    if (L->tok.kind != TK_INT) die("line %d: expected gpu size", line);
+                    s->size = L->tok.ival;
+                    lex_next(L);
+                    continue;
+                }
+                if (L->tok.kind == TK_IDENT) {
+                    if (strcmp(L->tok.text, "orbital") == 0) s->rules |= 1u << 0;
+                    else if (strcmp(L->tok.text, "entropy") == 0) s->rules |= 1u << 1;
+                    else if (strcmp(L->tok.text, "tension") == 0) s->rules |= 1u << 2;
+                    else if (strcmp(L->tok.text, "connection") == 0) s->rules |= 1u << 3;
+                    else if (strcmp(L->tok.text, "boundary") == 0) s->rules |= 1u << 4;
+                    else if (strcmp(L->tok.text, "memory") == 0) s->rules |= 1u << 5;
+                    else if (strcmp(L->tok.text, "evolution") == 0) s->rules |= 1u << 6;
+                    else if (strcmp(L->tok.text, "gravitational") == 0) s->rules |= 1u << 7;
+                    else die("line %d: unknown gpu rule %s", line, L->tok.text);
+                    lex_next(L);
+                    continue;
+                }
+                break;
+            }
+            if (s->rules == 0) die("line %d: gpu.rule needs a rule name", line);
+            add_stmt(P, s);
+            end_stmt(L);
+            return s;
+        }
+        Stmt *s = new_st(ST_CALL, line);
+        snprintf(s->name, WAVE_MAX_NAME, "gpu.%s", L->tok.text);
+        lex_next(L);
+        if (L->tok.kind == TK_LPAREN) {
+            lex_next(L);
+            if (L->tok.kind != TK_RPAREN) {
+                for (;;) {
+                    if (s->nargs >= WAVE_MAX_ARGS) die("line %d: too many gpu args", line);
+                    s->args[s->nargs++] = parse_expr(L);
+                    if (L->tok.kind == TK_COMMA) {
+                        lex_next(L);
+                        continue;
+                    }
+                    break;
+                }
+            }
+            expect(L, TK_RPAREN, ")");
+        } else {
+            while (L->tok.kind != TK_NL && L->tok.kind != TK_EOF && L->tok.kind != TK_RBRACE) {
+                if (s->nargs >= WAVE_MAX_ARGS) die("line %d: too many gpu args", line);
+                s->args[s->nargs++] = parse_expr(L);
+            }
+        }
+        add_stmt(P, s);
+        end_stmt(L);
+        return s;
+    }
+    if (is_kw(L, "poke64")) {
+        lex_next(L);
+        expect(L, TK_LPAREN, "(");
+        Stmt *s = new_st(ST_POKE64, line);
+        s->a = parse_expr(L);
+        expect(L, TK_COMMA, ",");
+        s->b = parse_expr(L);
+        expect(L, TK_RPAREN, ")");
+        add_stmt(P, s);
+        end_stmt(L);
+        return s;
+    }
+    if (is_kw(L, "limit")) {
+        lex_next(L);
+        Stmt *s = new_st(ST_LIMIT, line);
+        if (L->tok.kind != TK_INT) die("line %d: expected limit value", line);
+        s->size = L->tok.ival;
+        lex_next(L);
+        add_stmt(P, s);
+        end_stmt(L);
+        return s;
+    }
+    if (is_kw(L, "fate")) {
+        lex_next(L);
+        Stmt *s = new_st(ST_FATE, line);
+        if (is_kw(L, "on")) s->fate_on = 1;
+        else if (is_kw(L, "off")) s->fate_on = 0;
+        else die("line %d: expected fate on/off", line);
+        lex_next(L);
+        P->fate_on = s->fate_on;
+        add_stmt(P, s);
+        end_stmt(L);
+        return s;
+    }
+    if (is_kw(L, "fn")) {
+        lex_next(L);
+        if (L->tok.kind != TK_IDENT) die("line %d: expected function name", line);
+        Stmt *s = new_st(ST_FN, line);
+        strncpy(s->name, L->tok.text, WAVE_MAX_NAME - 1);
+        lex_next(L);
+        while (L->tok.kind == TK_IDENT) {
+            if (s->nparams >= WAVE_MAX_ARGS) die("line %d: too many params", line);
+            strncpy(s->params[s->nparams++], L->tok.text, WAVE_MAX_NAME - 1);
+            lex_next(L);
+        }
+        s->body = parse_block(L, &s->nbody);
+        s->next_fn = P->fns;
+        P->fns = s;
+        add_stmt(P, s);
+        return s;
+    }
+    if (is_kw(L, "when")) {
+        lex_next(L);
+        Stmt *s = new_st(ST_WHEN, line);
+        s->a = parse_expr(L);
+        s->body = parse_block(L, &s->nbody);
+        skip_nl(L);
+        if (is_kw(L, "otherwise")) {
+            lex_next(L);
+            s->other = parse_block(L, &s->nother);
+        }
+        add_stmt(P, s);
+        return s;
+    }
+    if (is_kw(L, "loop")) {
+        lex_next(L);
+        Stmt *s = new_st(ST_LOOP, line);
+        s->body = parse_block(L, &s->nbody);
+        add_stmt(P, s);
+        return s;
+    }
+    if (is_kw(L, "break")) {
+        lex_next(L);
+        Stmt *s = new_st(ST_BREAK, line);
+        add_stmt(P, s);
+        end_stmt(L);
+        return s;
+    }
+    if (L->tok.kind == TK_ARROW || is_kw(L, "return")) {
+        lex_next(L);
+        Stmt *s = new_st(ST_RET, line);
+        s->a = parse_expr(L);
+        add_stmt(P, s);
+        end_stmt(L);
+        return s;
+    }
+    if (is_kw(L, "out")) {
+        lex_next(L);
+        Expr *e = parse_expr(L);
+        Stmt *s;
+        if (e->kind == EX_STR) {
+            s = new_st(ST_OUT_STR, line);
+            strncpy(s->path, e->str, sizeof(s->path) - 1);
+            s->a = e;
+        } else {
+            s = new_st(ST_OUT_EXPR, line);
+            s->a = e;
+        }
+        add_stmt(P, s);
+        end_stmt(L);
+        return s;
+    }
+    if (is_kw(L, "emit")) {
+        lex_next(L);
+        Stmt *s = new_st(ST_EMIT, line);
+        s->a = parse_expr(L);
+        add_stmt(P, s);
+        end_stmt(L);
+        return s;
+    }
+    if (is_kw(L, "byte")) {
+        lex_next(L);
+        expect(L, TK_LPAREN, "(");
+        Stmt *s = new_st(ST_BYTE, line);
+        s->a = parse_expr(L);
+        expect(L, TK_RPAREN, ")");
+        add_stmt(P, s);
+        end_stmt(L);
+        return s;
+    }
+    if (is_kw(L, "buf")) {
+        lex_next(L);
+        if (L->tok.kind != TK_IDENT) die("line %d: expected buf name", line);
+        Stmt *s = new_st(ST_BUF, line);
+        strncpy(s->name, L->tok.text, WAVE_MAX_NAME - 1);
+        lex_next(L);
+        if (L->tok.kind != TK_INT) die("line %d: expected buf size", line);
+        s->size = L->tok.ival;
+        lex_next(L);
+        add_stmt(P, s);
+        end_stmt(L);
+        return s;
+    }
+    if (is_kw(L, "peek")) {
+        lex_next(L);
+        expect(L, TK_LPAREN, "(");
+        Stmt *s = new_st(ST_PEEK, line);
+        s->a = parse_expr(L);
+        expect(L, TK_RPAREN, ")");
+        add_stmt(P, s);
+        end_stmt(L);
+        return s;
+    }
+    if (is_kw(L, "poke")) {
+        lex_next(L);
+        expect(L, TK_LPAREN, "(");
+        Stmt *s = new_st(ST_POKE, line);
+        s->a = parse_expr(L);
+        expect(L, TK_COMMA, ",");
+        s->b = parse_expr(L);
+        expect(L, TK_RPAREN, ")");
+        add_stmt(P, s);
+        end_stmt(L);
+        return s;
+    }
+    if (is_kw(L, "syscall")) {
+        lex_next(L);
+        expect(L, TK_DOT, ".");
+        if (L->tok.kind != TK_IDENT) die("line %d: expected syscall name", line);
+        Stmt *s = new_st(ST_SYSCALL, line);
+        strncpy(s->sys, L->tok.text, sizeof(s->sys) - 1);
+        lex_next(L);
+        expect(L, TK_LPAREN, "(");
+        if (L->tok.kind == TK_STR) {
+            s->a = new_ex(EX_STR, line);
+            s->a->str = L->tok.str;
+            s->a->ival = L->tok.ival;
+            lex_next(L);
+            s->args[s->nargs++] = s->a;
+        }
+        while (L->tok.kind != TK_RPAREN && L->tok.kind != TK_EOF) {
+            if (s->nargs && L->tok.kind == TK_COMMA) lex_next(L);
+            if (L->tok.kind == TK_RPAREN) break;
+            if (s->nargs >= WAVE_MAX_ARGS) die("line %d: too many syscall args", line);
+            s->args[s->nargs++] = parse_expr(L);
+        }
+        expect(L, TK_RPAREN, ")");
+        add_stmt(P, s);
+        end_stmt(L);
+        return s;
+    }
+    if (is_kw(L, "use")) {
+        Stmt *s = new_st(ST_USE, line);
+        lex_next(L);
+        parse_use_path(L, s);
+        add_stmt(P, s);
+        end_stmt(L);
+        return s;
+    }
+    if (is_kw(L, "db")) {
+        lex_next(L);
+        if (L->tok.kind == TK_DOT || L->tok.kind == TK_LPAREN) {
+            Stmt *s = new_st(ST_CALL, line);
+            if (L->tok.kind == TK_DOT) {
+                lex_next(L);
+                if (L->tok.kind != TK_IDENT) die("line %d: expected db name", line);
+                snprintf(s->name, WAVE_MAX_NAME, "db.%s", L->tok.text);
+                lex_next(L);
+            } else {
+                strcpy(s->name, "db.create");
+            }
+            parse_call_args(L, s, line, 0);
+            add_stmt(P, s);
+            end_stmt(L);
+            return s;
+        }
+        if (L->tok.kind != TK_IDENT) die("line %d: expected container name", line);
+        Stmt *s = new_st(ST_DB, line);
+        strncpy(s->name, L->tok.text, WAVE_MAX_NAME - 1);
+        lex_next(L);
+        if (is_kw(L, "hint")) {
+            lex_next(L);
+            if (L->tok.kind == TK_EQ) lex_next(L);
+            if (s->nargs >= WAVE_MAX_ARGS) die("line %d: too many args", line);
+            s->args[s->nargs++] = parse_expr(L);
+        }
+        add_stmt(P, s);
+        end_stmt(L);
+        return s;
+    }
+    if (is_kw(L, "keep")) {
+        lex_next(L);
+        if (L->tok.kind == TK_DOT) {
+            Stmt *s = new_st(ST_CALL, line);
+            lex_next(L);
+            if (L->tok.kind != TK_IDENT) die("line %d: expected keep name", line);
+            snprintf(s->name, WAVE_MAX_NAME, "keep.%s", L->tok.text);
+            lex_next(L);
+            parse_call_args(L, s, line, 0);
+            add_stmt(P, s);
+            end_stmt(L);
+            return s;
+        }
+        Stmt *s = new_st(ST_KEEP, line);
+        add_stmt(P, s);
+        end_stmt(L);
+        return s;
+    }
+    if (is_kw(L, "on")) {
+        Stmt *s = new_st(ST_GUI, line);
+        lex_next(L);
+        expect(L, TK_DOT, ".");
+        if (L->tok.kind != TK_IDENT) die("line %d: expected event name", line);
+        snprintf(s->sys, sizeof(s->sys), "on.%s", L->tok.text);
+        lex_next(L);
+        if (L->tok.kind == TK_IDENT) {
+            strncpy(s->name, L->tok.text, WAVE_MAX_NAME - 1);
+            lex_next(L);
+        } else if (L->tok.kind == TK_STR) {
+            strncpy(s->name, L->tok.str, WAVE_MAX_NAME - 1);
+            lex_next(L);
+        }
+        s->body = parse_block(L, &s->nbody);
+        add_stmt(P, s);
+        return s;
+    }
+    if (is_lang_head(L)) {
+        Lexer look = *L;
+        lex_next(&look);
+        if (look.tok.kind == TK_EQ) {
+            /* identifier assignment, not a language statement */
+        } else {
+        Stmt *s = new_st(ST_DRAW, line);
+        strncpy(s->sys, L->tok.text, sizeof(s->sys) - 1);
+        lex_next(L);
+        if (L->tok.kind == TK_DOT) {
+            lex_next(L);
+            if (L->tok.kind != TK_IDENT) die("line %d: expected language name", line);
+            snprintf(s->sys, sizeof(s->sys), "%s.%s", s->sys, L->tok.text);
+            lex_next(L);
+        }
+        parse_call_args(L, s, line, strstr(s->sys, "button") != NULL || strcmp(s->sys, "button") == 0);
+        add_stmt(P, s);
+        end_stmt(L);
+        return s;
+        }
+    }
+    if (is_reject(L)) {
+        die("line %d: %s is not in Stage 0", line, L->tok.text);
+    }
+    if (L->tok.kind == TK_IDENT) {
+        Expr *left = parse_expr(L);
+        if (L->tok.kind == TK_EQ) {
+            if (!is_lvalue(left)) die("line %d: invalid assignment target", line);
+            lex_next(L);
+            Stmt *s = new_st(ST_SET, line);
+            s->c = left;
+            s->a = parse_expr(L);
+            if (left->kind == EX_VAR) strncpy(s->name, left->name, WAVE_MAX_NAME - 1);
+            add_stmt(P, s);
+            end_stmt(L);
+            return s;
+        }
+        if (L->tok.kind == TK_ARROW) {
+            Stmt *s = new_st(ST_PIPE, line);
+            s->a = left;
+            if (left->kind == EX_VAR) strncpy(s->name, left->name, WAVE_MAX_NAME - 1);
+            while (L->tok.kind == TK_ARROW) {
+                lex_next(L);
+                if (L->tok.kind != TK_IDENT) die("line %d: expected pipeline stage", line);
+                if (s->nparams >= WAVE_MAX_ARGS) die("line %d: too many pipeline stages", line);
+                strncpy(s->params[s->nparams++], L->tok.text, WAVE_MAX_NAME - 1);
+                lex_next(L);
+                if (L->tok.kind == TK_LPAREN) {
+                    lex_next(L);
+                    expect(L, TK_RPAREN, ")");
+                }
+            }
+            add_stmt(P, s);
+            end_stmt(L);
+            return s;
+        }
+        if (left->kind == EX_CALL) {
+            Stmt *s = new_st(ST_CALL, line);
+            strncpy(s->name, left->name, WAVE_MAX_NAME - 1);
+            s->nargs = left->nargs;
+            for (int i = 0; i < left->nargs; i++) s->args[i] = left->args[i];
+            add_stmt(P, s);
+            end_stmt(L);
+            return s;
+        }
+        if (left->kind == EX_MCALL) {
+            Stmt *s = new_st(ST_CALL, line);
+            s->a = left->a;
+            strncpy(s->name, left->name, WAVE_MAX_NAME - 1);
+            s->nargs = left->nargs;
+            for (int i = 0; i < left->nargs; i++) s->args[i] = left->args[i];
+            add_stmt(P, s);
+            end_stmt(L);
+            return s;
+        }
+        if (left->kind == EX_PEEK) {
+            Stmt *s = new_st(ST_PEEK, line);
+            s->a = left->a;
+            add_stmt(P, s);
+            end_stmt(L);
+            return s;
+        }
+        die("line %d: unexpected identifier %s", line, left->name);
+    }
+    die("line %d: unexpected statement", line);
+    return NULL;
+}
+
+Program *parse_program(Lexer *L) {
+    Program *P = xmalloc(sizeof(Program));
+    P->field.i = P->field.e = P->field.r = 0.5;
+    P->fate_on = 1;
+    skip_nl(L);
+    while (L->tok.kind != TK_EOF) {
+        parse_stmt(L, P);
+        skip_nl(L);
+    }
+    return P;
+}

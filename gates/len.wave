@@ -1,0 +1,5 @@
+out len("Wave")
+a = [1, 2, 3]
+out a.length
+o = {x: 1, y: 2}
+out len(o)

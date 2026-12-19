@@ -1,0 +1,1003 @@
+#include "derive_priv.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+void grow(Image *m, size_t need) {
+    if (m->n + need <= m->cap) return;
+    m->cap = m->cap ? m->cap * 2 : 4096;
+    while (m->n + need > m->cap) m->cap *= 2;
+    m->code = realloc(m->code, m->cap);
+    if (!m->code) die("out of memory");
+}
+
+void e8(Ctx *C, uint8_t b) {
+    grow(C->img, 1);
+    C->img->code[C->img->n++] = b;
+}
+void e32(Ctx *C, uint32_t v) {
+    e8(C, (uint8_t)v); e8(C, (uint8_t)(v >> 8));
+    e8(C, (uint8_t)(v >> 16)); e8(C, (uint8_t)(v >> 24));
+}
+void e64(Ctx *C, uint64_t v) {
+    for (int i = 0; i < 8; i++) e8(C, (uint8_t)(v >> (8 * i)));
+}
+size_t here(Ctx *C) { return C->img->n; }
+void patch32(Ctx *C, size_t at, uint32_t v) {
+    C->img->code[at] = (uint8_t)v;
+    C->img->code[at + 1] = (uint8_t)(v >> 8);
+    C->img->code[at + 2] = (uint8_t)(v >> 16);
+    C->img->code[at + 3] = (uint8_t)(v >> 24);
+}
+
+static void add_ro(Image *m, const void *p, size_t n) {
+    if (m->nro + n > m->rocap) {
+        m->rocap = m->rocap ? m->rocap * 2 : 1024;
+        while (m->nro + n > m->rocap) m->rocap *= 2;
+        m->ro = realloc(m->ro, m->rocap);
+        if (!m->ro) die("out of memory");
+    }
+    memcpy(m->ro + m->nro, p, n);
+    m->nro += n;
+}
+
+static int local_index(Op *fr, const char *name) {
+    for (int i = 0; i < fr->nlocals; i++)
+        if (strcmp(fr->locals[i], name) == 0) return i;
+    return -1;
+}
+
+static int global_index(Ctx *C, const char *name) {
+    if (!C->prog) return -1;
+    for (int i = 0; i < C->prog->nlocals; i++)
+        if (strcmp(C->prog->locals[i], name) == 0) return i;
+    return -1;
+}
+
+static void load_global(Ctx *C, int idx) {
+    e8(C, 0x48); e8(C, 0xbb); e64(C, WAVE_MEM_BASE + 0xD0000ull + (uint64_t)idx * 16);
+    e8(C, 0x48); e8(C, 0x8b); e8(C, 0x03);
+    e8(C, 0x48); e8(C, 0x8b); e8(C, 0x53); e8(C, 0x08);
+}
+
+static void store_global(Ctx *C, int idx) {
+    e8(C, 0x48); e8(C, 0xbb); e64(C, WAVE_MEM_BASE + 0xD0000ull + (uint64_t)idx * 16);
+    e8(C, 0x48); e8(C, 0x89); e8(C, 0x03);
+    e8(C, 0x48); e8(C, 0x89); e8(C, 0x53); e8(C, 0x08);
+}
+
+static void load_local(Ctx *C, int idx);
+static void store_local(Ctx *C, int idx);
+
+static void load_name(Ctx *C, const char *name) {
+    int idx = local_index(C->frame, name);
+    if (idx >= 0 && C->frame->frame != FR_PROG) {
+        load_local(C, idx);
+        return;
+    }
+    idx = global_index(C, name);
+    if (idx >= 0) {
+        load_global(C, idx);
+        return;
+    }
+    die("unknown name %s", name);
+}
+
+static void store_name(Ctx *C, const char *name) {
+    int idx = local_index(C->frame, name);
+    if (idx >= 0 && C->frame->frame != FR_PROG) {
+        store_local(C, idx);
+        return;
+    }
+    idx = global_index(C, name);
+    if (idx >= 0) {
+        store_global(C, idx);
+        return;
+    }
+    die("unknown name %s", name);
+}
+
+static int stack_slots(Ctx *C) {
+    int n = C->frame->nlocals;
+    if (C->img->dense) n = n > 2 ? n - 2 : 0;
+    return n;
+}
+
+static int32_t slot_off(Ctx *C, int idx) {
+    int slot = C->img->dense ? idx - 2 : idx;
+    int base = C->img->dense ? 32 : 0;
+    return -(base + (slot + 1) * 16);
+}
+
+static void load_local(Ctx *C, int idx) {
+    if (C->img->dense && idx < 2) {
+        if (idx == 0) {
+            e8(C, 0x4c); e8(C, 0x89); e8(C, 0xe0); /* rax = r12 */
+            e8(C, 0x4c); e8(C, 0x89); e8(C, 0xea); /* rdx = r13 */
+        } else {
+            e8(C, 0x4c); e8(C, 0x89); e8(C, 0xf0); /* rax = r14 */
+            e8(C, 0x4c); e8(C, 0x89); e8(C, 0xfa); /* rdx = r15 */
+        }
+        return;
+    }
+    e8(C, 0x48); e8(C, 0x8b); e8(C, 0x85); e32(C, (uint32_t)slot_off(C, idx));
+    e8(C, 0x48); e8(C, 0x8b); e8(C, 0x95); e32(C, (uint32_t)(slot_off(C, idx) + 8));
+}
+
+static void store_local(Ctx *C, int idx) {
+    if (C->img->dense && idx < 2) {
+        if (idx == 0) {
+            e8(C, 0x49); e8(C, 0x89); e8(C, 0xc4);
+            e8(C, 0x49); e8(C, 0x89); e8(C, 0xd5);
+        } else {
+            e8(C, 0x49); e8(C, 0x89); e8(C, 0xc6);
+            e8(C, 0x49); e8(C, 0x89); e8(C, 0xd7);
+        }
+        return;
+    }
+    e8(C, 0x48); e8(C, 0x89); e8(C, 0x85); e32(C, (uint32_t)slot_off(C, idx));
+    e8(C, 0x48); e8(C, 0x89); e8(C, 0x95); e32(C, (uint32_t)(slot_off(C, idx) + 8));
+}
+
+static void mov_rax_imm(Ctx *C, int64_t v) { e8(C, 0x48); e8(C, 0xb8); e64(C, (uint64_t)v); }
+static void push_rax(Ctx *C) { e8(C, 0x50); }
+static void push_val(Ctx *C) { e8(C, 0x52); e8(C, 0x50); }
+static void pop_val_rbx(Ctx *C) {
+    e8(C, 0x5b); /* payload */
+    e8(C, 0x59); /* tag into rcx */
+}
+static void call_rt(Ctx *C, size_t target) {
+    e8(C, 0xe8);
+    e32(C, (uint32_t)(target - (here(C) + 4)));
+}
+static void unbox_rax(Ctx *C) { call_rt(C, C->rt_unbox); }
+static int alu_code(const char *op) {
+    if (op[0] == '+') return 0;
+    if (op[0] == '-') return 1;
+    if (op[0] == '*') return 2;
+    if (op[0] == '/') return 3;
+    return 4;
+}
+static int cmp_code(const char *op) {
+    if (strcmp(op, "==") == 0) return 0;
+    if (strcmp(op, "!=") == 0) return 1;
+    if (strcmp(op, "<") == 0) return 2;
+    if (strcmp(op, ">") == 0) return 3;
+    if (strcmp(op, "<=") == 0) return 4;
+    return 5;
+}
+static int64_t fbits(double f) {
+    int64_t v;
+    memcpy(&v, &f, 8);
+    return v;
+}
+
+static void emit_eval(Ctx *C, Op *o);
+static void emit_node(Ctx *C, Op *o);
+static int op_has_loop(Op *o) {
+    int i;
+    if (!o) return 0;
+    if (o->kind == OP_FRAME && o->frame == FR_LOOP) return 1;
+    if (op_has_loop(o->a) || op_has_loop(o->b) || op_has_loop(o->c)) return 1;
+    for (i = 0; i < o->nlist; i++) if (op_has_loop(o->list[i])) return 1;
+    for (i = 0; i < o->nargs; i++) if (op_has_loop(o->args[i])) return 1;
+    return 0;
+}
+static void emit_effect(Ctx *C, Op *o);
+
+static void emit_ref_off(Ctx *C, Op *r) {
+    if (r->ref == REF_MEM) {
+        emit_eval(C, r->a);
+        unbox_rax(C);
+        return;
+    }
+    if (r->ref == REF_BUF) {
+        load_name(C, r->name);
+        unbox_rax(C);
+        if (r->a) {
+            push_rax(C);
+            emit_eval(C, r->a);
+            unbox_rax(C);
+            e8(C, 0x48); e8(C, 0x89); e8(C, 0xc3);
+            e8(C, 0x58);
+            e8(C, 0x48); e8(C, 0x01); e8(C, 0xd8);
+        }
+        return;
+    }
+    die("bad ref");
+}
+
+static void emit_mem_addr(Ctx *C) {
+    /* rax = offset; rax = MEM_BASE + offset */
+    e8(C, 0x48); e8(C, 0xbb); e64(C, WAVE_MEM_BASE); /* mov rbx, MEM_BASE */
+    e8(C, 0x48); e8(C, 0x01); e8(C, 0xd8);           /* add rax, rbx */
+}
+
+static void emit_eval(Ctx *C, Op *o) {
+    if (!o) { mov_rax_imm(C, 0); return; }
+    switch (o->kind) {
+    case OP_LIT:
+        if (o->ty == TY_FLOAT) {
+            mov_rax_imm(C, fbits(o->fval));
+            e8(C, 0x48); e8(C, 0xc7); e8(C, 0xc2); e32(C, TY_FLOAT);
+            return;
+        }
+        if (o->str) {
+            size_t off = C->str_cursor;
+            add_ro(C->img, o->str, (size_t)o->ival + 1);
+            C->str_cursor += (size_t)o->ival + 1;
+            e8(C, 0x48); e8(C, 0xbe); /* mov rsi, imm */
+            if (C->nstrs >= 2048) die("too many strings");
+            C->strs[C->nstrs].at = here(C);
+            C->strs[C->nstrs].str_off = off;
+            C->nstrs++;
+            e64(C, 0);
+            if (strcmp(o->name, "raw") == 0) {
+                e8(C, 0x48); e8(C, 0x89); e8(C, 0xf0);
+                e8(C, 0x48); e8(C, 0x31); e8(C, 0xd2);
+                return;
+            }
+            e8(C, 0x48); e8(C, 0xc7); e8(C, 0xc1); e32(C, (uint32_t)o->ival);
+            call_rt(C, C->rt_make_str);
+            return;
+        }
+        mov_rax_imm(C, o->ival);
+        e8(C, 0x48); e8(C, 0x31); e8(C, 0xd2);
+        return;
+    case OP_LOAD:
+        load_name(C, o->a->name);
+        return;
+    case OP_PARAM: {
+        int i = (int)o->ival;
+        int off = 16 + i * 16;
+        e8(C, 0x48); e8(C, 0x8b); e8(C, 0x85); e32(C, (uint32_t)off);
+        e8(C, 0x48); e8(C, 0x8b); e8(C, 0x95); e32(C, (uint32_t)(off + 8));
+        return;
+    }
+    case OP_LOAD8:
+        emit_ref_off(C, o->a);
+        emit_mem_addr(C);
+        e8(C, 0x48); e8(C, 0x0f); e8(C, 0xb6); e8(C, 0x00);
+        e8(C, 0x48); e8(C, 0x31); e8(C, 0xd2);
+        return;
+    case OP_PEEK64:
+        if (emit_gpu_eval(C, o, 1, emit_eval)) return;
+        die("peek64 emit failed");
+        return;
+    case OP_LEN:
+        emit_eval(C, o->a);
+        call_rt(C, C->rt_len);
+        return;
+    case OP_LOGIC: {
+        emit_eval(C, o->a);
+        call_rt(C, C->rt_truth);
+        e8(C, 0x48); e8(C, 0x85); e8(C, 0xc0);
+        if (strcmp(o->op, "&&") == 0) {
+            e8(C, 0x0f); e8(C, 0x84); size_t jz = here(C); e32(C, 0);
+            emit_eval(C, o->b);
+            call_rt(C, C->rt_truth);
+            e8(C, 0xe9); size_t done = here(C); e32(C, 0);
+            patch32(C, jz, (uint32_t)(here(C) - (jz + 4)));
+            e8(C, 0x48); e8(C, 0x31); e8(C, 0xc0);
+            e8(C, 0x48); e8(C, 0x31); e8(C, 0xd2);
+            patch32(C, done, (uint32_t)(here(C) - (done + 4)));
+        } else {
+            e8(C, 0x0f); e8(C, 0x85); size_t jnz = here(C); e32(C, 0);
+            emit_eval(C, o->b);
+            call_rt(C, C->rt_truth);
+            e8(C, 0xe9); size_t done = here(C); e32(C, 0);
+            patch32(C, jnz, (uint32_t)(here(C) - (jnz + 4)));
+            e8(C, 0x48); e8(C, 0xc7); e8(C, 0xc0); e32(C, 1);
+            e8(C, 0x48); e8(C, 0x31); e8(C, 0xd2);
+            patch32(C, done, (uint32_t)(here(C) - (done + 4)));
+        }
+        return;
+    }
+    case OP_ALU:
+    case OP_CMP: {
+        emit_eval(C, o->a);
+        push_val(C);
+        emit_eval(C, o->b);
+        e8(C, 0x49); e8(C, 0x89); e8(C, 0xc0); /* r8 = right payload */
+        e8(C, 0x49); e8(C, 0x89); e8(C, 0xd1); /* r9 = right tag */
+        e8(C, 0x58);
+        e8(C, 0x5a);
+        e8(C, 0x49); e8(C, 0xc7); e8(C, 0xc2); e32(C, (uint32_t)(o->kind == OP_ALU ? alu_code(o->op) : cmp_code(o->op)));
+        call_rt(C, o->kind == OP_ALU ? C->rt_alu : C->rt_cmp);
+        return;
+    }
+    case OP_INDEX: {
+        emit_eval(C, o->a);
+        push_val(C);
+        emit_eval(C, o->b);
+        e8(C, 0x49); e8(C, 0x89); e8(C, 0xc0);
+        e8(C, 0x49); e8(C, 0x89); e8(C, 0xd1);
+        e8(C, 0x58);
+        e8(C, 0x5a);
+        call_rt(C, C->rt_index);
+        return;
+    }
+    case OP_MAKEARR: {
+        call_rt(C, C->rt_empty_arr);
+        push_val(C);
+        for (int i = 0; i < o->nlist; i++) {
+            emit_eval(C, o->list[i]);
+            e8(C, 0x49); e8(C, 0x89); e8(C, 0xc2);
+            e8(C, 0x49); e8(C, 0x89); e8(C, 0xd3);
+            e8(C, 0x49); e8(C, 0xc7); e8(C, 0xc0); e32(C, (uint32_t)i);
+            e8(C, 0x4d); e8(C, 0x31); e8(C, 0xc9);
+            e8(C, 0x48); e8(C, 0x8b); e8(C, 0x04); e8(C, 0x24);
+            e8(C, 0x48); e8(C, 0x8b); e8(C, 0x54); e8(C, 0x24); e8(C, 0x08);
+            call_rt(C, C->rt_index_set);
+        }
+        e8(C, 0x58);
+        e8(C, 0x5a);
+        return;
+    }
+    case OP_MAKEOBJ: {
+        call_rt(C, C->rt_empty_obj);
+        push_val(C);
+        for (int i = 0; i < o->nlist; i++) {
+            Op key = {0};
+            key.kind = OP_LIT;
+            key.ty = TY_STR;
+            key.str = o->keys[i];
+            key.ival = (int64_t)strlen(o->keys[i]);
+            emit_eval(C, &key);
+            e8(C, 0x49); e8(C, 0x89); e8(C, 0xc0);
+            e8(C, 0x49); e8(C, 0x89); e8(C, 0xd1);
+            e8(C, 0x41); e8(C, 0x50);
+            e8(C, 0x41); e8(C, 0x51);
+            emit_eval(C, o->list[i]);
+            e8(C, 0x49); e8(C, 0x89); e8(C, 0xc2);
+            e8(C, 0x49); e8(C, 0x89); e8(C, 0xd3);
+            e8(C, 0x41); e8(C, 0x59);
+            e8(C, 0x41); e8(C, 0x58);
+            e8(C, 0x48); e8(C, 0x8b); e8(C, 0x04); e8(C, 0x24);
+            e8(C, 0x48); e8(C, 0x8b); e8(C, 0x54); e8(C, 0x24); e8(C, 0x08);
+            call_rt(C, C->rt_index_set);
+        }
+        e8(C, 0x58);
+        e8(C, 0x5a);
+        return;
+    }
+    case OP_EFFECT:
+        emit_effect(C, o);
+        return;
+    case OP_LINK: {
+        if (strcmp(o->name, "getchar") == 0) {
+            if (o->nargs != 0) die("getchar needs 0 args");
+            e8(C, 0x48); e8(C, 0x83); e8(C, 0xec); e8(C, 0x08);
+            e8(C, 0x48); e8(C, 0x89); e8(C, 0xe6);
+            e8(C, 0x48); e8(C, 0xc7); e8(C, 0xc2); e32(C, 1);
+            e8(C, 0x48); e8(C, 0x31); e8(C, 0xff);
+            e8(C, 0x48); e8(C, 0x31); e8(C, 0xc0);
+            e8(C, 0x0f); e8(C, 0x05);
+            e8(C, 0x48); e8(C, 0x83); e8(C, 0xf8); e8(C, 0x01);
+            e8(C, 0x0f); e8(C, 0x85); size_t eof = here(C); e32(C, 0);
+            e8(C, 0x48); e8(C, 0x0f); e8(C, 0xb6); e8(C, 0x04); e8(C, 0x24);
+            e8(C, 0x48); e8(C, 0x31); e8(C, 0xd2);
+            e8(C, 0x48); e8(C, 0x83); e8(C, 0xc4); e8(C, 0x08);
+            e8(C, 0xe9); size_t gdone = here(C); e32(C, 0);
+            patch32(C, eof, (uint32_t)(here(C) - (eof + 4)));
+            e8(C, 0x48); e8(C, 0xc7); e8(C, 0xc0); e32(C, 0xffffffffu);
+            e8(C, 0x48); e8(C, 0x31); e8(C, 0xd2);
+            e8(C, 0x48); e8(C, 0x83); e8(C, 0xc4); e8(C, 0x08);
+            patch32(C, gdone, (uint32_t)(here(C) - (gdone + 4)));
+            return;
+        }
+        if (strcmp(o->name, "putchar") == 0) {
+            if (o->nargs != 1) die("putchar needs 1 arg");
+            emit_eval(C, o->args[0]);
+            unbox_rax(C);
+            e8(C, 0x50);
+            e8(C, 0x48); e8(C, 0x89); e8(C, 0xe6);
+            e8(C, 0x48); e8(C, 0xc7); e8(C, 0xc2); e32(C, 1);
+            e8(C, 0x48); e8(C, 0xc7); e8(C, 0xc7); e32(C, 1);
+            e8(C, 0x48); e8(C, 0xc7); e8(C, 0xc0); e32(C, 1);
+            e8(C, 0x0f); e8(C, 0x05);
+            e8(C, 0x58);
+            e8(C, 0x48); e8(C, 0x31); e8(C, 0xd2);
+            return;
+        }
+        if (strcmp(o->name, "argc") == 0) {
+            e8(C, 0x48); e8(C, 0xb8); e64(C, WAVE_MEM_BASE + 0xF0000ull);
+            e8(C, 0x48); e8(C, 0x0f); e8(C, 0xb6); e8(C, 0x00);
+            e8(C, 0x48); e8(C, 0x31); e8(C, 0xd2);
+            return;
+        }
+        if (strcmp(o->name, "arglen") == 0 || strcmp(o->name, "argbyte") == 0) {
+            emit_eval(C, o->args[0]);
+            unbox_rax(C);
+            push_rax(C);
+            if (o->name[3] == 'b') {
+                emit_eval(C, o->args[1]);
+                unbox_rax(C);
+                push_rax(C);
+            }
+            e8(C, 0xe8);
+            if (C->ncalls >= 8192) die("too many calls");
+            C->calls[C->ncalls].at = here(C);
+            strcpy(C->calls[C->ncalls].name, o->name[3] == 'b' ? ".argbyte" : ".arglen");
+            C->ncalls++;
+            e32(C, 0);
+            e8(C, 0x48); e8(C, 0x83); e8(C, 0xc4); e8(C, o->name[3] == 'b' ? 16 : 8);
+            e8(C, 0x48); e8(C, 0x31); e8(C, 0xd2);
+            return;
+        }
+        for (int i = o->nargs - 1; i >= 0; i--) {
+            emit_eval(C, o->args[i]);
+            push_val(C);
+        }
+        e8(C, 0xe8);
+        if (C->ncalls >= 8192) die("too many calls");
+        C->calls[C->ncalls].at = here(C);
+        strncpy(C->calls[C->ncalls].name, o->name, WAVE_MAX_NAME - 1);
+        C->ncalls++;
+        e32(C, 0);
+        if (o->nargs) {
+            e8(C, 0x48); e8(C, 0x81); e8(C, 0xc4); e32(C, (uint32_t)(o->nargs * 16));
+        }
+        return;
+    }
+    case OP_REF:
+        if (o->ival == 1 && o->ref == REF_BUF) {
+            int64_t off = C->buf_bump;
+            C->buf_bump += o->bufsize;
+            if (C->buf_bump > (int64_t)WAVE_MEM_SIZE) die("linear memory overflow");
+            mov_rax_imm(C, off);
+            e8(C, 0x48); e8(C, 0x31); e8(C, 0xd2);
+            return;
+        }
+        emit_ref_off(C, o);
+        return;
+    default:
+        die("cannot eval op %d", o->kind);
+    }
+}
+
+static void emit_syscall3(Ctx *C, int nr) {
+    mov_rax_imm(C, nr);
+    e8(C, 0x0f); e8(C, 0x05);
+}
+
+static void emit_write_rsi_rdx(Ctx *C) {
+    e8(C, 0x48); e8(C, 0xc7); e8(C, 0xc7); e32(C, 1); /* mov rdi, 1 */
+    emit_syscall3(C, 1);
+}
+
+static void emit_effect(Ctx *C, Op *o) {
+    if (emit_gpu_effect(C, o, 1, emit_eval)) return;
+    if (emit_fate_effect(C, o, 1)) return;
+    if (emit_tile_effect(C, o, 1, emit_eval)) return;
+    if (emit_lang_effect(C, o, 1, emit_eval)) return;
+    if (strcmp(o->sys, "outstr") == 0) {
+        Op lit = {0};
+        lit.kind = OP_LIT;
+        lit.str = o->str;
+        lit.ival = o->ival;
+        lit.ty = TY_STR;
+        strcpy(lit.name, "raw");
+        emit_eval(C, &lit);
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0xc6); /* mov rsi, rax */
+        e8(C, 0x48); e8(C, 0xc7); e8(C, 0xc2); e32(C, (uint32_t)o->ival); /* mov rdx, len */
+        emit_write_rsi_rdx(C);
+        return;
+    }
+    if (strcmp(o->sys, "emit") == 0) {
+        emit_eval(C, o->a);
+        e8(C, 0x48); e8(C, 0x83); e8(C, 0xfa); e8(C, TY_STR);
+        e8(C, 0x0f); e8(C, 0x85); size_t bad = here(C); e32(C, 0);
+        e8(C, 0x48); e8(C, 0xbb); e64(C, WAVE_MEM_BASE);
+        e8(C, 0x48); e8(C, 0x01); e8(C, 0xd8);
+        e8(C, 0x48); e8(C, 0x8b); e8(C, 0x10);
+        e8(C, 0x48); e8(C, 0x8d); e8(C, 0x70); e8(C, 0x08);
+        emit_write_rsi_rdx(C);
+        e8(C, 0xe9); size_t ok = here(C); e32(C, 0);
+        patch32(C, bad, (uint32_t)(here(C) - (bad + 4)));
+        e8(C, 0x48); e8(C, 0xc7); e8(C, 0xc7); e32(C, 1);
+        e8(C, 0x48); e8(C, 0xc7); e8(C, 0xc0); e32(C, 60);
+        e8(C, 0x0f); e8(C, 0x05);
+        patch32(C, ok, (uint32_t)(here(C) - (ok + 4)));
+        return;
+    }
+    if (strcmp(o->sys, "outnum") == 0) {
+        emit_eval(C, o->a);
+        call_rt(C, C->rt_out);
+        /* newline */
+        e8(C, 0x6a); e8(C, 0x0a);             /* push 10 */
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0xe6); /* mov rsi, rsp */
+        e8(C, 0x48); e8(C, 0xc7); e8(C, 0xc2); e32(C, 1);
+        emit_write_rsi_rdx(C);
+        e8(C, 0x48); e8(C, 0x83); e8(C, 0xc4); e8(C, 0x08); /* add rsp, 8 */
+        return;
+    }
+    if (strcmp(o->sys, "byte") == 0) {
+        emit_eval(C, o->a);
+        unbox_rax(C);
+        e8(C, 0x50);                           /* push rax */
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0xe6); /* mov rsi, rsp */
+        e8(C, 0x48); e8(C, 0xc7); e8(C, 0xc2); e32(C, 1);
+        emit_write_rsi_rdx(C);
+        e8(C, 0x48); e8(C, 0x83); e8(C, 0xc4); e8(C, 0x08);
+        return;
+    }
+    if (strcmp(o->sys, "exit") == 0) {
+        if (o->nargs < 1) die("syscall.exit needs 1 arg");
+        emit_eval(C, o->args[0]);
+        unbox_rax(C);
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0xc7);
+        emit_syscall3(C, 60);
+        return;
+    }
+    if (strcmp(o->sys, "write") == 0 || strcmp(o->sys, "read") == 0) {
+        if (o->nargs < 3) die("syscall.%s needs 3 args", o->sys);
+        emit_eval(C, o->args[0]); unbox_rax(C); push_rax(C);
+        emit_eval(C, o->args[1]); unbox_rax(C); push_rax(C);
+        emit_eval(C, o->args[2]); unbox_rax(C);
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0xc2); /* mov rdx, rax count */
+        e8(C, 0x5e);                           /* pop rsi offset */
+        e8(C, 0x48); e8(C, 0xbb); e64(C, WAVE_MEM_BASE);
+        e8(C, 0x48); e8(C, 0x01); e8(C, 0xde); /* add rsi, rbx */
+        e8(C, 0x5f);                           /* pop rdi fd */
+        emit_syscall3(C, strcmp(o->sys, "write") == 0 ? 1 : 0);
+        e8(C, 0x48); e8(C, 0x31); e8(C, 0xd2);
+        return;
+    }
+    if (strcmp(o->sys, "open") == 0) {
+        if (o->nargs < 3) die("syscall.open needs 3 args");
+        if (o->args[0] && o->args[0]->kind == OP_LIT && o->args[0]->str) {
+            emit_eval(C, o->args[0]);
+        } else {
+            emit_eval(C, o->args[0]);
+            e8(C, 0x48); e8(C, 0x83); e8(C, 0xfa); e8(C, TY_STR);
+            e8(C, 0x0f); e8(C, 0x85); size_t notstr = here(C); e32(C, 0);
+            e8(C, 0x48); e8(C, 0xbb); e64(C, WAVE_MEM_BASE);
+            e8(C, 0x48); e8(C, 0x01); e8(C, 0xd8);
+            e8(C, 0x48); e8(C, 0x83); e8(C, 0xc0); e8(C, 0x08);
+            e8(C, 0xe9); size_t pathdone = here(C); e32(C, 0);
+            patch32(C, notstr, (uint32_t)(here(C) - (notstr + 4)));
+            unbox_rax(C);
+            e8(C, 0x48); e8(C, 0xbb); e64(C, WAVE_MEM_BASE);
+            e8(C, 0x48); e8(C, 0x01); e8(C, 0xd8);
+            patch32(C, pathdone, (uint32_t)(here(C) - (pathdone + 4)));
+        }
+        push_rax(C);
+        emit_eval(C, o->args[1]); unbox_rax(C); push_rax(C);
+        emit_eval(C, o->args[2]); unbox_rax(C);
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0xc2);
+        e8(C, 0x5e);
+        e8(C, 0x5f);
+        emit_syscall3(C, 2);
+        e8(C, 0x48); e8(C, 0x31); e8(C, 0xd2);
+        return;
+    }
+    if (strcmp(o->sys, "close") == 0) {
+        emit_eval(C, o->args[0]);
+        unbox_rax(C);
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0xc7);
+        emit_syscall3(C, 3);
+        e8(C, 0x48); e8(C, 0x31); e8(C, 0xd2);
+        return;
+    }
+    die("unknown effect %s", o->sys);
+}
+
+static void emit_prologue(Ctx *C) {
+    e8(C, 0x55);                               /* push rbp */
+    e8(C, 0x48); e8(C, 0x89); e8(C, 0xe5);     /* mov rbp, rsp */
+    if (C->img->dense) {
+        e8(C, 0x41); e8(C, 0x54); /* push r12 */
+        e8(C, 0x41); e8(C, 0x55);
+        e8(C, 0x41); e8(C, 0x56);
+        e8(C, 0x41); e8(C, 0x57);
+        e8(C, 0x4d); e8(C, 0x31); e8(C, 0xe4); /* xor r12,r12 */
+        e8(C, 0x4d); e8(C, 0x31); e8(C, 0xed);
+        e8(C, 0x4d); e8(C, 0x31); e8(C, 0xf6);
+        e8(C, 0x4d); e8(C, 0x31); e8(C, 0xff);
+    }
+    int slots = stack_slots(C);
+    if (slots > 0) {
+        e8(C, 0x48); e8(C, 0x81); e8(C, 0xec); e32(C, (uint32_t)(slots * 16));
+    }
+}
+
+static void emit_epilogue(Ctx *C) {
+    if (C->img->dense) {
+        e8(C, 0x4c); e8(C, 0x8b); e8(C, 0x65); e8(C, 0xf8); /* mov r12, [rbp-8] */
+        e8(C, 0x4c); e8(C, 0x8b); e8(C, 0x6d); e8(C, 0xf0); /* mov r13, [rbp-16] */
+        e8(C, 0x4c); e8(C, 0x8b); e8(C, 0x75); e8(C, 0xe8); /* mov r14, [rbp-24] */
+        e8(C, 0x4c); e8(C, 0x8b); e8(C, 0x7d); e8(C, 0xe0); /* mov r15, [rbp-32] */
+    }
+    e8(C, 0x48); e8(C, 0x89); e8(C, 0xec); /* mov rsp, rbp */
+    e8(C, 0x5d);                           /* pop rbp */
+    e8(C, 0xc3);
+}
+
+static void emit_node(Ctx *C, Op *o) {
+    if (!o) return;
+    switch (o->kind) {
+    case OP_SEQ:
+        for (int i = 0; i < o->nlist; i++) emit_node(C, o->list[i]);
+        return;
+    case OP_STORE: {
+        emit_eval(C, o->b);
+        store_name(C, o->a->name);
+        return;
+    }
+    case OP_INDEX_SET: {
+        emit_eval(C, o->a);
+        push_val(C);
+        emit_eval(C, o->b);
+        push_val(C);
+        emit_eval(C, o->c);
+        e8(C, 0x49); e8(C, 0x89); e8(C, 0xc2);
+        e8(C, 0x49); e8(C, 0x89); e8(C, 0xd3);
+        e8(C, 0x58);
+        e8(C, 0x5a);
+        e8(C, 0x49); e8(C, 0x89); e8(C, 0xc0);
+        e8(C, 0x49); e8(C, 0x89); e8(C, 0xd1);
+        e8(C, 0x58);
+        e8(C, 0x5a);
+        call_rt(C, C->rt_index_set);
+        return;
+    }
+    case OP_POKE64:
+        emit_gpu_node(C, o, 1, emit_eval);
+        return;
+    case OP_STORE8: {
+        emit_eval(C, o->b);
+        unbox_rax(C);
+        push_rax(C);
+        emit_ref_off(C, o->a);
+        emit_mem_addr(C);
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0xc3); /* mov rbx, rax addr */
+        e8(C, 0x58);                           /* pop rax value */
+        e8(C, 0x88); e8(C, 0x03);             /* mov [rbx], al */
+        return;
+    }
+    case OP_EFFECT:
+        emit_effect(C, o);
+        return;
+    case OP_LINK:
+        emit_eval(C, o);
+        return;
+    case OP_LOAD8:
+        emit_eval(C, o);
+        return;
+    case OP_LEAVE:
+        if (o->leave == LV_RET) {
+            emit_eval(C, o->a);
+            e8(C, 0xe9);
+            if (C->nret >= 64) die("too many returns");
+            C->ret_fix[C->nret++] = here(C);
+            e32(C, 0);
+        } else {
+            if (C->loop_depth <= 0) die("break outside loop");
+            e8(C, 0xe9);
+            int d = C->loop_depth - 1;
+            if (C->nloop_fix[d] >= 64) die("too many breaks");
+            C->loop_fix[d][C->nloop_fix[d]++] = here(C);
+            e32(C, 0);
+        }
+        return;
+    case OP_FRAME:
+        if (o->frame == FR_DECIDE) {
+            emit_eval(C, o->a);
+            call_rt(C, C->rt_truth);
+            e8(C, 0x48); e8(C, 0x85); e8(C, 0xc0); /* test rax, rax */
+            e8(C, 0x0f); e8(C, 0x84);             /* jz else/end */
+            size_t jz = here(C);
+            e32(C, 0);
+            emit_node(C, o->b);
+            if (o->c) {
+                e8(C, 0xe9);
+                size_t jmp = here(C);
+                e32(C, 0);
+                patch32(C, jz, (uint32_t)(here(C) - (jz + 4)));
+                emit_node(C, o->c);
+                patch32(C, jmp, (uint32_t)(here(C) - (jmp + 4)));
+            } else {
+                patch32(C, jz, (uint32_t)(here(C) - (jz + 4)));
+            }
+            return;
+        }
+        if (o->frame == FR_LOOP) {
+            if (C->loop_depth >= 32) die("loop nest too deep");
+            int d = C->loop_depth++;
+            C->nloop_fix[d] = 0;
+            size_t start = here(C);
+            if (C->img->fate) {
+                int leaf = !op_has_loop(o->a);
+                if (leaf) {
+                    emit_fate_choose(C);
+                    e8(C, 0x48); e8(C, 0x85); e8(C, 0xc0);
+                    e8(C, 0x0f); e8(C, 0x84); size_t jz = here(C); e32(C, 0);
+                    while (here(C) % 16) e8(C, 0x90);
+                    emit_fate_measure_begin(C);
+                    emit_node(C, o->a);
+                    emit_fate_measure_end(C);
+                    e8(C, 0xe9); size_t back = here(C); e32(C, 0);
+                    patch32(C, jz, (uint32_t)(here(C) - (jz + 4)));
+                    emit_fate_measure_begin(C);
+                    emit_node(C, o->a);
+                    emit_fate_measure_end(C);
+                    patch32(C, back, (uint32_t)(start - (back + 4)));
+                    e8(C, 0xe9);
+                    e32(C, (uint32_t)(start - (here(C) + 4)));
+                } else {
+                    emit_fate_measure_begin(C);
+                    emit_node(C, o->a);
+                    emit_fate_measure_end(C);
+                    e8(C, 0xe9);
+                    e32(C, (uint32_t)(start - (here(C) + 4)));
+                }
+            } else {
+                if (C->img->dense) {
+                    while (here(C) % 16) e8(C, 0x90);
+                }
+                emit_node(C, o->a);
+                e8(C, 0xe9);
+                e32(C, (uint32_t)(start - (here(C) + 4)));
+            }
+            size_t end = here(C);
+            for (int i = 0; i < C->nloop_fix[d]; i++) {
+                size_t at = C->loop_fix[d][i];
+                patch32(C, at, (uint32_t)(end - (at + 4)));
+            }
+            C->loop_depth--;
+            return;
+        }
+        die("unexpected frame in node");
+        return;
+    default:
+        /* expression statement */
+        emit_eval(C, o);
+        return;
+    }
+}
+
+static void emit_out_i64(Ctx *C) {
+    /* rax = value; prints decimal without newline */
+    C->out_i64_off = here(C);
+    e8(C, 0x55);
+    e8(C, 0x48); e8(C, 0x89); e8(C, 0xe5);
+    e8(C, 0x48); e8(C, 0x83); e8(C, 0xec); e8(C, 0x40); /* sub rsp, 64 */
+    e8(C, 0x48); e8(C, 0x85); e8(C, 0xc0);             /* test rax,rax */
+    e8(C, 0x0f); e8(C, 0x89); size_t jns = here(C); e32(C, 0);
+    /* negative */
+    e8(C, 0x50);
+    e8(C, 0x6a); e8(C, 0x2d); /* push '-' */
+    e8(C, 0x48); e8(C, 0x89); e8(C, 0xe6);
+    e8(C, 0x48); e8(C, 0xc7); e8(C, 0xc2); e32(C, 1);
+    emit_write_rsi_rdx(C);
+    e8(C, 0x48); e8(C, 0x83); e8(C, 0xc4); e8(C, 0x08);
+    e8(C, 0x58);
+    e8(C, 0x48); e8(C, 0xf7); e8(C, 0xd8); /* neg rax */
+    patch32(C, jns, (uint32_t)(here(C) - (jns + 4)));
+    /* if zero */
+    e8(C, 0x48); e8(C, 0x85); e8(C, 0xc0);
+    e8(C, 0x0f); e8(C, 0x85); size_t jnz = here(C); e32(C, 0);
+    e8(C, 0x6a); e8(C, 0x30);
+    e8(C, 0x48); e8(C, 0x89); e8(C, 0xe6);
+    e8(C, 0x48); e8(C, 0xc7); e8(C, 0xc2); e32(C, 1);
+    emit_write_rsi_rdx(C);
+    e8(C, 0x48); e8(C, 0x83); e8(C, 0xc4); e8(C, 0x08);
+    e8(C, 0xe9); size_t done = here(C); e32(C, 0);
+    patch32(C, jnz, (uint32_t)(here(C) - (jnz + 4)));
+    /* convert */
+    e8(C, 0x48); e8(C, 0x89); e8(C, 0xe6); /* mov rsi, rsp  temp end */
+    e8(C, 0x48); e8(C, 0x83); e8(C, 0xc6); e8(C, 0x30); /* add rsi, 48 */
+    e8(C, 0x48); e8(C, 0x31); e8(C, 0xc9); /* xor rcx, rcx count */
+    size_t loop = here(C);
+    e8(C, 0x48); e8(C, 0x31); e8(C, 0xd2); /* xor rdx, rdx */
+    e8(C, 0x48); e8(C, 0xc7); e8(C, 0xc3); e32(C, 10); /* mov rbx, 10 */
+    e8(C, 0x48); e8(C, 0xf7); e8(C, 0xf3); /* div rbx */
+    e8(C, 0x80); e8(C, 0xc2); e8(C, 0x30); /* add dl, '0' */
+    e8(C, 0x48); e8(C, 0xff); e8(C, 0xce); /* dec rsi */
+    e8(C, 0x88); e8(C, 0x16);             /* mov [rsi], dl */
+    e8(C, 0x48); e8(C, 0xff); e8(C, 0xc1); /* inc rcx */
+    e8(C, 0x48); e8(C, 0x85); e8(C, 0xc0);
+    e8(C, 0x0f); e8(C, 0x85);
+    e32(C, (uint32_t)(loop - (here(C) + 4)));
+    e8(C, 0x48); e8(C, 0x89); e8(C, 0xca); /* mov rdx, rcx */
+    emit_write_rsi_rdx(C);
+    patch32(C, done, (uint32_t)(here(C) - (done + 4)));
+    e8(C, 0x48); e8(C, 0x89); e8(C, 0xec);
+    e8(C, 0x5d);
+    e8(C, 0xc3);
+}
+
+static void emit_pack_argv(Ctx *C) {
+    /* Pack argc/argv into linear memory at 0xF0000. */
+    e8(C, 0x48); e8(C, 0x8b); e8(C, 0x04); e8(C, 0x24);             /* mov rax, [rsp] */
+    e8(C, 0x48); e8(C, 0xbb); e64(C, WAVE_MEM_BASE + 0xF0000ull); /* mov rbx, base */
+    e8(C, 0x88); e8(C, 0x03);                                     /* mov [rbx], al */
+    e8(C, 0x48); e8(C, 0x8d); e8(C, 0x74); e8(C, 0x24); e8(C, 0x08); /* lea rsi, [rsp+8] */
+    e8(C, 0x48); e8(C, 0x89); e8(C, 0xdf);                         /* mov rdi, rbx */
+    e8(C, 0x48); e8(C, 0x83); e8(C, 0xc7); e8(C, 0x08);             /* add rdi, 8 */
+    e8(C, 0x48); e8(C, 0x31); e8(C, 0xc9);                         /* xor rcx, rcx */
+    size_t loop = here(C);
+    e8(C, 0x48); e8(C, 0x39); e8(C, 0xc1);                         /* cmp rcx, rax */
+    e8(C, 0x0f); e8(C, 0x8d); size_t done = here(C); e32(C, 0);   /* jge done */
+    e8(C, 0x48); e8(C, 0x8b); e8(C, 0x14); e8(C, 0xce);             /* mov rdx, [rsi+rcx*8] */
+    e8(C, 0x49); e8(C, 0x89); e8(C, 0xf8);                         /* mov r8, rdi */
+    e8(C, 0x48); e8(C, 0x83); e8(C, 0xc7); e8(C, 0x02);             /* add rdi, 2 */
+    e8(C, 0x4d); e8(C, 0x31); e8(C, 0xc9);                         /* xor r9, r9 */
+    size_t copy = here(C);
+    e8(C, 0x44); e8(C, 0x8a); e8(C, 0x12);                         /* mov r10b, [rdx] */
+    e8(C, 0x44); e8(C, 0x88); e8(C, 0x17);                         /* mov [rdi], r10b */
+    e8(C, 0x45); e8(C, 0x84); e8(C, 0xd2);                         /* test r10b, r10b */
+    e8(C, 0x0f); e8(C, 0x84); size_t endstr = here(C); e32(C, 0); /* jz endstr */
+    e8(C, 0x48); e8(C, 0xff); e8(C, 0xc2);                         /* inc rdx */
+    e8(C, 0x48); e8(C, 0xff); e8(C, 0xc7);                         /* inc rdi */
+    e8(C, 0x49); e8(C, 0xff); e8(C, 0xc1);                         /* inc r9 */
+    e8(C, 0x49); e8(C, 0x81); e8(C, 0xf9); e32(C, 255);            /* cmp r9, 255 */
+    e8(C, 0x0f); e8(C, 0x8c); e32(C, (uint32_t)(copy - (here(C) + 4)));
+    patch32(C, endstr, (uint32_t)(here(C) - (endstr + 4)));
+    e8(C, 0x48); e8(C, 0xff); e8(C, 0xc7);                         /* inc rdi skip NUL */
+    e8(C, 0x66); e8(C, 0x45); e8(C, 0x89); e8(C, 0x08);             /* mov [r8], r9w */
+    e8(C, 0x48); e8(C, 0xff); e8(C, 0xc1);                         /* inc rcx */
+    e8(C, 0xe9); e32(C, (uint32_t)(loop - (here(C) + 4)));
+    patch32(C, done, (uint32_t)(here(C) - (done + 4)));
+}
+
+static void emit_arg_walk_setup(Ctx *C) {
+    /* returns with rsi = packed cursor at first arg, rcx = target index in rax already consumed? */
+}
+
+static void emit_arglen(Ctx *C) {
+    C->out_i64_off = C->out_i64_off; /* keep */
+    /* helper offset stored separately */
+}
+
+/* We'll store helper offsets on Ctx via unused fields: reuse calls patch names. */
+static size_t g_arglen_off, g_argbyte_off;
+
+static void emit_arg_helpers(Ctx *C) {
+    g_arglen_off = here(C);
+    /* arg index at [rsp+8] */
+    e8(C, 0x48); e8(C, 0x8b); e8(C, 0x44); e8(C, 0x24); e8(C, 0x08); /* mov rax, [rsp+8] */
+    e8(C, 0x48); e8(C, 0xbb); e64(C, WAVE_MEM_BASE + 0xF0008ull);
+    e8(C, 0x48); e8(C, 0x31); e8(C, 0xc9);
+    size_t w1 = here(C);
+    e8(C, 0x48); e8(C, 0x39); e8(C, 0xc1);
+    e8(C, 0x0f); e8(C, 0x8d); size_t d1 = here(C); e32(C, 0);
+    e8(C, 0x0f); e8(C, 0xb7); e8(C, 0x13);                         /* movzx edx, word [rbx] */
+    e8(C, 0x48); e8(C, 0x83); e8(C, 0xc3); e8(C, 0x02);
+    e8(C, 0x48); e8(C, 0x01); e8(C, 0xd3);
+    e8(C, 0x48); e8(C, 0xff); e8(C, 0xc3);                         /* skip NUL */
+    e8(C, 0x48); e8(C, 0xff); e8(C, 0xc1);
+    e8(C, 0xe9); e32(C, (uint32_t)(w1 - (here(C) + 4)));
+    patch32(C, d1, (uint32_t)(here(C) - (d1 + 4)));
+    e8(C, 0x0f); e8(C, 0xb7); e8(C, 0x03);                         /* movzx eax, word [rbx] */
+    e8(C, 0xc3);
+
+    g_argbyte_off = here(C);
+    /* i at [rsp+16], j at [rsp+8] */
+    e8(C, 0x48); e8(C, 0x8b); e8(C, 0x44); e8(C, 0x24); e8(C, 0x10);
+    e8(C, 0x48); e8(C, 0xbb); e64(C, WAVE_MEM_BASE + 0xF0008ull);
+    e8(C, 0x48); e8(C, 0x31); e8(C, 0xc9);
+    size_t w2 = here(C);
+    e8(C, 0x48); e8(C, 0x39); e8(C, 0xc1);
+    e8(C, 0x0f); e8(C, 0x8d); size_t d2 = here(C); e32(C, 0);
+    e8(C, 0x0f); e8(C, 0xb7); e8(C, 0x13);
+    e8(C, 0x48); e8(C, 0x83); e8(C, 0xc3); e8(C, 0x02);
+    e8(C, 0x48); e8(C, 0x01); e8(C, 0xd3);
+    e8(C, 0x48); e8(C, 0xff); e8(C, 0xc3);
+    e8(C, 0x48); e8(C, 0xff); e8(C, 0xc1);
+    e8(C, 0xe9); e32(C, (uint32_t)(w2 - (here(C) + 4)));
+    patch32(C, d2, (uint32_t)(here(C) - (d2 + 4)));
+    e8(C, 0x48); e8(C, 0x8b); e8(C, 0x4c); e8(C, 0x24); e8(C, 0x08); /* mov rcx, j */
+    e8(C, 0x48); e8(C, 0x83); e8(C, 0xc3); e8(C, 0x02);
+    e8(C, 0x48); e8(C, 0x01); e8(C, 0xcb);                         /* add rbx, j */
+    e8(C, 0x48); e8(C, 0x0f); e8(C, 0xb6); e8(C, 0x03);             /* movzx rax, byte [rbx] */
+    e8(C, 0xc3);
+}
+
+static int64_t scan_bufs(Op *o) {
+    if (!o) return 0;
+    int64_t n = 0;
+    if (o->kind == OP_REF && o->ref == REF_BUF && o->ival == 1) n += o->bufsize;
+    n += scan_bufs(o->a) + scan_bufs(o->b) + scan_bufs(o->c);
+    for (int i = 0; i < o->nlist; i++) n += scan_bufs(o->list[i]);
+    for (int i = 0; i < o->nargs; i++) n += scan_bufs(o->args[i]);
+    return n;
+}
+
+void derive_x86_64(Op *root, Field field, Image *img) {
+    memset(img, 0, sizeof(*img));
+    img->field = field;
+    img->dense = field.i > 0.7;
+    img->fate = 1;
+
+    Ctx C;
+    memset(&C, 0, sizeof(C));
+    C.img = img;
+    C.buf_bump = scan_bufs(root);
+    C.heap_base = (C.buf_bump + 15) & ~15;
+    if (C.heap_base < 4096) C.heap_base = 4096;
+    if (C.heap_base >= 0xCF000) die("linear memory overflow");
+    C.buf_bump = 0;
+
+    /* _start: pack argv, init heap, then jmp prog */
+    emit_pack_argv(&C);
+    emit_heap_init(&C);
+    emit_gpu_boot(&C, field);
+    emit_fate_boot(&C, field);
+    emit_tile_boot(&C, field);
+    emit_lang_boot(&C);
+    e8(&C, 0xe9);
+    size_t jmp_prog = here(&C);
+    e32(&C, 0);
+
+    emit_out_i64(&C);
+    emit_runtime(&C);
+    emit_arg_helpers(&C);
+
+    /* functions: root->list[0] */
+    Op *fns = root->list[0];
+    Op *mainfr = root->list[1];
+    C.prog = mainfr;
+    for (int i = 0; i < fns->nlist; i++) {
+        Op *fn = fns->list[i];
+        if (C.nfns >= 512) die("too many functions");
+        C.fn_off[C.nfns] = here(&C);
+        strncpy(C.fn_name[C.nfns], fn->name, WAVE_MAX_NAME - 1);
+        C.nfns++;
+        C.frame = fn;
+        C.nret = 0;
+        emit_prologue(&C);
+        emit_node(&C, fn->a);
+        size_t epi = here(&C);
+        for (int r = 0; r < C.nret; r++) {
+            patch32(&C, C.ret_fix[r], (uint32_t)(epi - (C.ret_fix[r] + 4)));
+        }
+        emit_epilogue(&C);
+    }
+
+    size_t prog = here(&C);
+    patch32(&C, jmp_prog, (uint32_t)(prog - (jmp_prog + 4)));
+    C.frame = mainfr;
+    C.nret = 0;
+    emit_prologue(&C);
+    emit_node(&C, mainfr->a);
+    /* implicit exit 0 */
+    e8(&C, 0x48); e8(&C, 0x31); e8(&C, 0xff);
+    mov_rax_imm(&C, 60);
+    e8(&C, 0x0f); e8(&C, 0x05);
+
+    /* patch calls */
+    for (int i = 0; i < C.ncalls; i++) {
+        size_t target = 0;
+        int found = 0;
+        if (strcmp(C.calls[i].name, ".out_i64") == 0) {
+            target = C.out_i64_off;
+            found = 1;
+        } else if (strcmp(C.calls[i].name, ".arglen") == 0) {
+            target = g_arglen_off;
+            found = 1;
+        } else if (strcmp(C.calls[i].name, ".argbyte") == 0) {
+            target = g_argbyte_off;
+            found = 1;
+        } else {
+            for (int f = 0; f < C.nfns; f++) {
+                if (strcmp(C.fn_name[f], C.calls[i].name) == 0) {
+                    target = C.fn_off[f];
+                    found = 1;
+                    break;
+                }
+            }
+        }
+        if (!found) die("unknown function %s", C.calls[i].name);
+        size_t at = C.calls[i].at;
+        patch32(&C, at, (uint32_t)(target - (at + 4)));
+    }
+
+    /* patch strings: image layout is code then rodata, base CODE_BASE */
+    for (int i = 0; i < C.nstrs; i++) {
+        uint64_t addr = WAVE_CODE_BASE + img->n + C.strs[i].str_off;
+        size_t at = C.strs[i].at;
+        for (int b = 0; b < 8; b++) img->code[at + b] = (uint8_t)(addr >> (8 * b));
+    }
+}

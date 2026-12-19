@@ -1,0 +1,4 @@
+gpu off
+gpu.rule orbital entropy op add size 256
+out gpu.clast()
+out gpu.used()

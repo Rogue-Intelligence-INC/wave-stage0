@@ -1,0 +1,10 @@
+fn make {
+    -> [10, 20, 30]
+}
+a = make()
+out a[2]
+fn rec {
+    -> {x: 5}
+}
+o = rec()
+out o.x

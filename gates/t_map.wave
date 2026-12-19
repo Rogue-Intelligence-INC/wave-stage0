@@ -1,0 +1,7 @@
+out len("abc")
+s = "xy"
+out s.length
+when "aa" >= "a" { out "ge\n" }
+ch = getchar()
+out ch
+return 0

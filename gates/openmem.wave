@@ -1,0 +1,22 @@
+buf path 16
+path[0] = 103
+path[1] = 97
+path[2] = 116
+path[3] = 101
+path[4] = 115
+path[5] = 47
+path[6] = 116
+path[7] = 109
+path[8] = 112
+path[9] = 46
+path[10] = 116
+path[11] = 120
+path[12] = 116
+path[13] = 0
+fd = syscall.open(0, 0, 0)
+n = syscall.read(fd, 32, 2)
+syscall.close(fd)
+out n
+byte(peek(32))
+byte(peek(33))
+byte(10)

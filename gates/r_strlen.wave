@@ -1,0 +1,7 @@
+s = "wave"
+n = 0
+loop {
+    when s[n] == 0 { break }
+    n = n + 1
+}
+out n

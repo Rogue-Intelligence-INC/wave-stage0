@@ -1,0 +1,13 @@
+fd = syscall.open("gates/hello.wave", 0, 0)
+buf b 256
+n = syscall.read(fd, b, 255)
+syscall.close(fd)
+i = 0
+lines = 1
+loop {
+    when i >= n { break }
+    when b[i] == 10 { lines = lines + 1 }
+    i = i + 1
+}
+out n
+out lines

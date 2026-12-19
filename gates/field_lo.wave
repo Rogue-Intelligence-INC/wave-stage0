@@ -1,0 +1,11 @@
+unified {
+    i: 0.2
+    e: 0.5
+    r: 0.5
+}
+i = 0
+loop {
+    when i >= 3 { break }
+    out i
+    i = i + 1
+}

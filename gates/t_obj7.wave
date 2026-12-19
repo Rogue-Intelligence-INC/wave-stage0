@@ -1,0 +1,6 @@
+o = {}
+o.x = 1
+out o.x
+o.y = 2
+out 3
+out o.y

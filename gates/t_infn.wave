@@ -1,0 +1,14 @@
+code_n = 10
+fn here {
+    -> code_n
+}
+fn a {
+    out here()
+}
+fn b {
+    out 1
+    a()
+    out 2
+}
+a()
+b()

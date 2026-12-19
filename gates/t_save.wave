@@ -1,0 +1,17 @@
+buf nm 32
+buf lhs 32
+nm[0] = 98
+nm[1] = 0
+nm[23] = 1
+i = 0
+loop {
+    when i >= 1 { break }
+    poke(lhs + i, nm[i])
+    i = i + 1
+}
+poke(lhs + 23, 1)
+nm[0] = 97
+n = peek(lhs + 23)
+nm[0] = peek(lhs + 0)
+out n
+out nm[0]

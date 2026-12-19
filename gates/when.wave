@@ -1,0 +1,11 @@
+x = 3
+when x > 10 {
+    out "big\n"
+} otherwise {
+    out "small\n"
+}
+when x > 1 {
+    out "yes\n"
+} otherwise {
+    out "no\n"
+}

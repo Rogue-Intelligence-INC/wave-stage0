@@ -1,0 +1,4 @@
+# Wave db rules. Containers are language builtins:
+# db users
+# users.put / get / del / count
+# db.all

@@ -1,0 +1,6 @@
+buf lnm 3072
+i = 1
+lnm[i * 24] = 98
+out lnm[24]
+lnm[i * 24 + 23] = 1
+out lnm[47]

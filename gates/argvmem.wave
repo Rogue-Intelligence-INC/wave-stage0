@@ -1,0 +1,14 @@
+out peek(983040)
+out peek(983048)
+out peek(983049)
+out peek(983050)
+out peek(983051)
+out peek(983052)
+i = 983048
+n = 0
+loop {
+    when n >= 24 { break }
+    out peek(i)
+    i = i + 1
+    n = n + 1
+}

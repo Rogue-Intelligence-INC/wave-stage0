@@ -1,0 +1,8 @@
+a = 7
+b = 3
+out a + b
+out a - b
+out a * b
+out a / b
+out a % b
+when a > b { out "gt\n" } otherwise { out "le\n" }

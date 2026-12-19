@@ -1,0 +1,6 @@
+on.click btn {
+    out "hit\n"
+}
+event.post("btn")
+keep
+out "done\n"

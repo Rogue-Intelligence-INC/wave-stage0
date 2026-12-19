@@ -1,0 +1,3 @@
+o = {x: 7, y: 8}
+out o.x
+out o.y

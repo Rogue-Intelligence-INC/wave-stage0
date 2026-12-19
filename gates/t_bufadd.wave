@@ -1,0 +1,19 @@
+buf lnm 64
+buf nm 32
+lnm[0] = 97
+lnm[23] = 1
+nm[0] = 98
+x = lnm + 0
+out peek(x)
+out peek(lnm + 0)
+fn name_eq aoff alen boff blen {
+    when alen != blen { -> 0 }
+    i = 0
+    loop {
+        when i >= alen { break }
+        when peek(aoff + i) != peek(boff + i) { -> 0 }
+        i = i + 1
+    }
+    -> 1
+}
+out name_eq(lnm + 0, 1, nm, 1)

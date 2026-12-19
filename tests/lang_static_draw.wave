@@ -1,0 +1,5 @@
+draw.rect 1 1 4 4 77
+draw.render
+out draw.get(1, 1)
+keep
+out 1

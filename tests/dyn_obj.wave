@@ -1,0 +1,6 @@
+o = {x: 7, y: 8}
+out o.x
+o.y = 9
+out o["y"]
+out len(o)
+out o

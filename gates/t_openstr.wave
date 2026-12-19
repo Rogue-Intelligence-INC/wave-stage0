@@ -1,0 +1,8 @@
+p = "gates/tmp.txt"
+fd = syscall.open(p, 0, 0)
+n = syscall.read(fd, 40, 2)
+syscall.close(fd)
+out n
+byte(peek(40))
+byte(peek(41))
+byte(10)

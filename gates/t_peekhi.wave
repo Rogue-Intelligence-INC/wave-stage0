@@ -1,0 +1,5 @@
+buf a 813312
+buf nm 32
+nm[0] = 98
+out peek(813312)
+out nm[0]

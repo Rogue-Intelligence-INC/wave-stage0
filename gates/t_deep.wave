@@ -1,0 +1,11 @@
+x = 1
+when x == 1 {
+    when x == 1 {
+        when x == 1 {
+            out 7
+        }
+        otherwise { out 0 }
+    }
+    otherwise { out 0 }
+}
+otherwise { out 0 }

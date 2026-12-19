@@ -1,0 +1,2 @@
+# Wave graphics rules. Drawing is a language builtin:
+# draw.rect / circle / line / text / render / save / get
