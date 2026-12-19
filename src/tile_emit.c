@@ -62,7 +62,7 @@ void emit_tile_boot(Ctx *C, Field field) {
     uint64_t span, each;
     int i;
 
-    if (start < 4096) start = 4096;
+    if (start < WAVE_OS_RESERVE) start = WAVE_OS_RESERVE;
     if (start > end) start = end;
     span = end - start;
     each = (span / TILE_POOL_COUNT) & ~15ull;

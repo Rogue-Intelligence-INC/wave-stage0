@@ -89,6 +89,11 @@ static Expr *parse_postfix(Lexer *L, Expr *e) {
     return e;
 }
 
+static int is_os_ns(const char *name) {
+    return strcmp(name, "platform") == 0 || strcmp(name, "compat") == 0 ||
+           strcmp(name, "bridge") == 0;
+}
+
 static Expr *parse_primary(Lexer *L) {
     Token t = L->tok;
     if (t.kind == TK_INT) {
@@ -279,6 +284,29 @@ static Expr *parse_primary(Lexer *L) {
             expect(L, TK_RPAREN, ")");
             return e;
         }
+        if (is_os_ns(name) && L->tok.kind == TK_DOT) {
+            lex_next(L);
+            if (L->tok.kind != TK_IDENT) die("line %d: expected os name", line);
+            Expr *e = new_ex(EX_CALL, line);
+            snprintf(e->name, WAVE_MAX_NAME, "%s.%s", name, L->tok.text);
+            lex_next(L);
+            if (L->tok.kind == TK_LPAREN) {
+                lex_next(L);
+                if (L->tok.kind != TK_RPAREN) {
+                    for (;;) {
+                        if (e->nargs >= WAVE_MAX_ARGS) die("line %d: too many args", line);
+                        e->args[e->nargs++] = parse_expr(L);
+                        if (L->tok.kind == TK_COMMA) {
+                            lex_next(L);
+                            continue;
+                        }
+                        break;
+                    }
+                }
+                expect(L, TK_RPAREN, ")");
+            }
+            return e;
+        }
         if (strcmp(name, "gpu") == 0 && L->tok.kind == TK_DOT) {
             lex_next(L);
             if (L->tok.kind != TK_IDENT) die("line %d: expected gpu name", line);
@@ -411,8 +439,7 @@ static Expr *parse_expr(Lexer *L) {
 
 static int is_reject(Lexer *L) {
     return is_kw(L, "blackhole") ||
-           is_kw(L, "platform") || is_kw(L, "compat") ||
-           is_kw(L, "bridge") || is_kw(L, "MeshBrain") || is_kw(L, "MultiNova") ||
+           is_kw(L, "MeshBrain") || is_kw(L, "MultiNova") ||
            is_kw(L, "BaseForce") || is_kw(L, "TileQuattro");
 }
 
@@ -422,7 +449,8 @@ static int is_lang_head(Lexer *L) {
            is_kw(L, "window") || is_kw(L, "component") || is_kw(L, "button") ||
            is_kw(L, "on") || is_kw(L, "layout") || is_kw(L, "shape") ||
            is_kw(L, "render") || is_kw(L, "save") || is_kw(L, "pixel") ||
-           is_kw(L, "event") || is_kw(L, "gradient") || is_kw(L, "ui");
+           is_kw(L, "event") || is_kw(L, "gradient") || is_kw(L, "ui") ||
+           is_kw(L, "platform") || is_kw(L, "compat") || is_kw(L, "bridge");
 }
 
 static void parse_call_args(Lexer *L, Stmt *s, int line, int names_as_str) {

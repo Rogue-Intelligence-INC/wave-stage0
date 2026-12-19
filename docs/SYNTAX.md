@@ -56,6 +56,11 @@ gui.render_all
 on.click target { ... }
 keep
 keep.stop()
+platform.probe
+compat.probe
+bridge.read
+bridge.ticks
+bridge.pixel x y color
 gpu on
 gpu off
 gpu.rule orbital entropy op add size 256
@@ -106,4 +111,5 @@ data -> transform -> output
 
 `fn` `when` `loop` `break` `return` `out` `emit` `byte` `buf` `peek` `poke` `unified` `fate` `limit` `gpu` `use` `db` `keep` `draw` `gui` `graphics` `window` `component` `button` `on` `event`
 
-`platform` `compat` `bridge` 属于操作系统层。
+`platform` `compat` `bridge` 进入操作系统桥。
+`blackhole` `MeshBrain` `MultiNova` `BaseForce` `TileQuattro` 仍拒绝。

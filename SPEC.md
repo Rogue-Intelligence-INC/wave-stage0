@@ -1,7 +1,7 @@
 # Wave 规则算子与 Stage 0 架构规格
 
 冻结日期：2026-12-20  
-范围：只做 Wave 语言。不改 `Wave`、`wave-c`、`wave-bin`、`wave-asm`、`wave-rebuild`、Val OS。
+范围：Wave 语言与操作系统桥。不改 `Wave`、`wave-c`、`wave-bin`、`wave-asm`、`wave-rebuild`、Val OS。
 
 本文件是 Stage 0 的唯一语义与门禁依据。实现必须能被本文件判定对错。
 
@@ -149,6 +149,11 @@ on.click btn { ... }
 event.post("btn")
 keep
 keep.stop()
+platform.probe
+compat.probe
+bridge.read
+bridge.ticks
+bridge.pixel x y color
 ```
 
 赋值目标可以是名字、下标或字段，并且可以嵌套。  
@@ -158,6 +163,7 @@ keep.stop()
 `putchar(n)` 与 `byte(n)` 都写出一个字节。
 
 `buf name size` 在线性内存中划出 `size` 字节，名字绑定到该区域起点偏移。  
+线性内存 `0x0000`–`0x3FFF` 留给操作系统桥。`buf` 从 `0x4000` 起分配。  
 `name[index]` 按字节访问该区域。  
 `peek` / `poke` 的地址是线性内存偏移。  
 `syscall.read/write` 的 `addr` 也是线性内存偏移。
@@ -202,13 +208,13 @@ keep.stop()
 范围：解析后夹紧到 `[0, 1]`。  
 若写出的数 `> 1` 且 `<= 1000`，按千分之一解释（`800` → `0.8`）。
 
-### 2.4 Stage 0 不做
+### 2.4 仍拒绝的名字
 
 遇到下列名字作为语句开头时：报错，不静默跳过。
 
-`blackhole`、`platform`、`compat`、`bridge`、`MeshBrain`、`MultiNova`、`BaseForce`、`TileQuattro`。
+`blackhole`、`MeshBrain`、`MultiNova`、`BaseForce`、`TileQuattro`。
 
-窗口显示、输入设备和 Val OS 属于 OS，不在本阶段。语言层的 `draw` 写入内存帧缓冲，`draw.save` 写出 PPM。
+Val OS 与裸机 VBE 不在本仓库实现。本机通过装载器注入桥接协议。语言层的 `draw` 写入内存帧缓冲，`draw.save` 写出 PPM。`window.show` 在助手可用时打开窗口。
 
 ---
 
@@ -471,6 +477,7 @@ fate.on() / fate.path() / fate.collapsed() / fate.gain() / fate.i() / fate.ticks
 动态版本默认 `fate on`。每个循环插入测量。无嵌套循环的循环再生成两条等价路径：紧凑路径与 16 字节对齐路径。Fate 先交替测量，再按更短耗时选路；GPU 已使用或 `i > 0.7` 时偏向对齐路径。任务侧用循环耗时更新收益，硬件侧用 GPU 使用更新场。收益增量小于 `0.05`，或使用率超过 `limit`，则 Collapse：固化当前路径并关闭 Fate。
 
 Fate 状态放在线性内存 `0xD8000`。全局变量在 `0xD0000`，语言运行时状态在 `0xDA000`，GPU 状态在 `0xE0000`。  
+操作系统桥占用 `0x0000`–`0x3FFF`。  
 静态版本不插入这些钩子。`fate on` 与 `fate off` 的机器码相同。
 
 #### Tile
@@ -509,12 +516,50 @@ data -> transform -> output
 draw.rect / draw.circle / draw.line / draw.text / draw.render / draw.save / draw.get
 window.create / component.button / gui.render_all
 keep
-  ⇒ 对应语言效果。帧缓冲由 Tile 分配。无 OS 显示时 keep 在空事件队列后返回。
+  ⇒ 对应语言效果。帧缓冲由 Tile 分配。无窗口助手时 keep 在空事件队列后返回。窗口助手运行时 keep 维持到关闭或 keep.stop。
 
-blackhole / platform / compat / bridge /
-MeshBrain / MultiNova / BaseForce / TileQuattro
+platform.probe / compat.probe / bridge.read
+  ⇒ 操作系统效果。装载器填写桥接协议。
+
+blackhole / MeshBrain / MultiNova / BaseForce / TileQuattro
   ⇒ 编译失败
 ```
+
+#### 操作系统桥
+
+装载器在程序启动前填写桥接协议。字段是 32 位小端。
+
+| 偏移 | 含义 |
+|---|---|
+| `0x1000` | 帧缓冲偏移 |
+| `0x1004` | 宽 |
+| `0x1008` | 高 |
+| `0x100C` | 行字节数 |
+| `0x1010` | 像素格式，`0` 为 RGBA |
+| `0x1014` | 显示就绪 |
+| `0x2000` | 输入队列偏移，固定为 `0x2100` |
+| `0x2004` | 队列头 |
+| `0x2008` | 队列尾 |
+| `0x200C` | 输入就绪 |
+| `0x3000` | 时间戳 |
+| `0x3004` | 频率 |
+
+```
+platform.probe
+  ⇒ 返回平台编号。本机 Linux 装载器为 1
+
+compat.probe
+  ⇒ 设备位：显示 1，输入 2，时间 4
+
+bridge.read
+  ⇒ 读取桥接环境，返回同一设备位
+
+bridge.ticks / bridge.freq / bridge.width / bridge.height / bridge.ready
+bridge.pixel(x, y, color)
+bridge.has_input / bridge.read_input
+```
+
+`window.show` 把语言帧缓冲发布到桥接协议。若 `wave_os.exe` 可用，装载侧打开窗口并把鼠标、按键、关闭事件写入输入队列。没有窗口助手时，显示仍可在内存帧缓冲上就绪，`keep` 不挂起。
 
 #### GPU
 
@@ -632,7 +677,10 @@ Stage 0 必须有一条场敏感等价路径：
 | draw | 矩形、圆、线写入帧缓冲后读回颜色 |
 | gui | `window.create` 与按钮渲染 |
 | keep | `event.post` 后 `keep` 跑完处理并打印 `hit` / `done` |
+| os | `platform.probe` 得 `1`，`compat.probe` 与 `bridge.read` 得 `6`，时间就绪 |
+| bridge | 绘图后显示就绪，宽高为 `64` |
+| osmem | `buf` 起点不低于 `16384`，低地址 `poke`/`peek` 仍可用 |
 
-动态版本跑上表全部门禁。静态版本跑整数门禁：hello、assign、prec、when、loop、fn、fact、peek、buf、outnum、file、logic、emit、putch、nest、gpu、gbuf、tile、pipe、draw、field、fate、det、wave。静态版本编译 `dtype.wave` 必须失败。同一 `hello.wave` 的静态产物与动态产物字节必须不同。`db` 与 `gui` 需要动态值，静态版本拒绝。
+动态版本跑上表全部门禁。静态版本跑整数门禁：hello、assign、prec、when、loop、fn、fact、peek、buf、outnum、file、logic、emit、putch、nest、gpu、gbuf、tile、pipe、draw、os、field、fate、det、wave。静态版本编译 `dtype.wave` 必须失败。同一 `hello.wave` 的静态产物与动态产物字节必须不同。`db` 与 `gui` 需要动态值，静态版本拒绝。
 
 运行结果以程序 stdout 与退出码为准。

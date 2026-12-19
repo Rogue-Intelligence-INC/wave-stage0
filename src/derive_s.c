@@ -718,12 +718,12 @@ void derive_x86_64_static(Op *root, Field field, Image *img) {
     Ctx C;
     memset(&C, 0, sizeof(C));
     C.img = img;
-    C.buf_bump = scan_bufs(root);
+    C.buf_bump = WAVE_OS_RESERVE + scan_bufs(root);
     if (C.buf_bump > (int64_t)WAVE_MEM_SIZE) die("linear memory overflow");
     C.heap_base = (C.buf_bump + 15) & ~15;
-    if (C.heap_base < 4096) C.heap_base = 4096;
+    if (C.heap_base < WAVE_OS_RESERVE) C.heap_base = WAVE_OS_RESERVE;
     if (C.heap_base >= 0xCF000) die("linear memory overflow");
-    C.buf_bump = 0;
+    C.buf_bump = WAVE_OS_RESERVE;
 
     emit_pack_argv(&C);
     emit_gpu_boot(&C, field);

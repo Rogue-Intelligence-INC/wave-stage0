@@ -4,6 +4,7 @@
 #include "fate.h"
 #include "tile.h"
 #include "lang.h"
+#include "os.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -11,6 +12,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <time.h>
 
 static uint8_t *g_mem;
 
@@ -408,6 +410,25 @@ void wave_gpu_dispatch(void) {
     free(tmp_c);
 }
 
+static void wr32(int off, uint32_t v) {
+    *(uint32_t *)(g_mem + off) = v;
+}
+
+static void os_boot(void) {
+    struct timespec ts;
+    memset(g_mem, 0, WAVE_OS_RESERVE);
+    wr32(OS_INPUT_BUFFER, OS_INPUT_QUEUE);
+    wr32(OS_INPUT_HEAD, 0);
+    wr32(OS_INPUT_TAIL, 0);
+    wr32(OS_INPUT_READY, 1);
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    wr32(OS_TIME_TICKS, (uint32_t)((uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec));
+    wr32(OS_TIME_FREQ, 1000000000u);
+    wr32(OS_PLATFORM_ID, OS_PLATFORM_LINUX);
+    wr32(OS_SYSCALL_BASE, 0);
+    wr32(OS_COMPAT_FLAGS, OS_COMPAT_INPUT | OS_COMPAT_TIME);
+}
+
 extern uint64_t wave_lang_dispatch(void);
 
 int main(int argc, char **argv) {
@@ -443,6 +464,7 @@ int main(int argc, char **argv) {
                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
     if (mem == MAP_FAILED) die_load("cannot map wave memory");
     g_mem = (uint8_t *)mem;
+    os_boot();
     *gpu_slot(GPU_SLOT_DISPATCH) = (uint64_t)(uintptr_t)wave_gpu_dispatch;
     *gpu_slot(GPU_SLOT_READY) = 1;
     *fate_slot(FATE_SLOT_DISPATCH) = (uint64_t)(uintptr_t)wave_fate_dispatch;

@@ -281,6 +281,9 @@ static int stage0(void) {
         {"draw", "tests/lang_draw.wave", "255\n128\n64\n"},
         {"gui", "tests/lang_gui.wave", "32\n32\n3447003\n"},
         {"keep", "tests/lang_keep.wave", "hit\ndone\n"},
+        {"os", "tests/os_probe.wave", "1\n6\n6\ntime\nfreq\n"},
+        {"bridge", "tests/os_bridge.wave", "1\n64\n64\n64\n"},
+        {"osmem", "tests/os_mem.wave", "reserve\n65\n"},
     };
     char lo[OUTCAP], hi[OUTCAP];
     int ln = 0, hn = 0;
@@ -352,6 +355,7 @@ static int stage_static(void) {
         {"tile", "tests/tile_alloc.wave", "65\n4\nused\n0\n"},
         {"pipe", "tests/lang_static_pipe.wave", "202\n"},
         {"draw", "tests/lang_static_draw.wave", "77\n1\n"},
+        {"os", "tests/os_static.wave", "1\n6\n"},
     };
     char lo[OUTCAP], hi[OUTCAP];
     int ln = 0, hn = 0;

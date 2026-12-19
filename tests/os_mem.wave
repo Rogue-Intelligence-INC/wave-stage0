@@ -1,0 +1,4 @@
+buf x 8
+when x >= 16384 { out "reserve\n" }
+poke(16, 65)
+out peek(16)

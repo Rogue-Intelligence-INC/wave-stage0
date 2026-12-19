@@ -315,7 +315,39 @@ wave out/boot_b1.wave wavec.wave out/boot_b2.wave
 
 ---
 
-## 17. 文件
+## 17. 操作系统桥
+
+装载器填写标准地址。程序只读写这些地址，或调用：
+
+```wave
+out platform.probe()
+out compat.probe()
+out bridge.read()
+out bridge.ticks()
+```
+
+| 偏移 | 含义 |
+|---|---|
+| `0x1000` | 帧缓冲偏移 |
+| `0x1004` | 宽 |
+| `0x1008` | 高 |
+| `0x100C` | 行字节数 |
+| `0x1010` | 格式 |
+| `0x1014` | 显示就绪 |
+| `0x2000` | 输入队列偏移 |
+| `0x2004` | 头 |
+| `0x2008` | 尾 |
+| `0x200C` | 输入就绪 |
+| `0x3000` | 时间戳 |
+| `0x3004` | 频率 |
+
+`platform.probe` 在本机 Linux 装载器上返回 `1`。  
+`compat.probe` 返回设备位：显示 `1`，输入 `2`，时间 `4`。  
+`buf` 从 `0x4000` 起分配，避免覆盖桥接协议。
+
+`window.show` 发布帧缓冲。`wave_os.exe` 可用时打开窗口，`keep` 维持到关闭。没有窗口助手时，`keep` 在空事件队列后返回。
+
+## 18. 文件
 
 ```
 wave-stage0/
@@ -329,5 +361,6 @@ wave-stage0/
 ├── rules/               use 入口
 ├── tests/               语言与运行时用例
 ├── gates/               门禁
-└── wavec.wave           自举编译器
+├── wavec.wave           自举编译器
+└── src/wave_os.c        窗口助手
 ```

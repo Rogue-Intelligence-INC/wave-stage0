@@ -1,0 +1,6 @@
+window.create("t", 32, 32)
+draw.rect 0 0 32 32 255
+window.show
+keep.stop()
+keep
+out "shown\n"

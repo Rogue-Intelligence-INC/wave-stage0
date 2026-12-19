@@ -104,6 +104,21 @@ static int lang_op(const char *sys) {
     if (strcmp(sys, "event.poll") == 0) return LANG_OP_EVENT_POLL;
     if (strcmp(sys, "lang.mcall") == 0) return LANG_OP_MCALL;
     if (strncmp(sys, "layout.", 7) == 0 || strcmp(sys, "layout") == 0) return LANG_OP_NOP;
+    if (strcmp(sys, "platform.probe") == 0 || strcmp(sys, "platform") == 0) return LANG_OP_PLATFORM_PROBE;
+    if (strcmp(sys, "platform.id") == 0) return LANG_OP_PLATFORM_ID;
+    if (strcmp(sys, "platform.syscall_base") == 0) return LANG_OP_PLATFORM_BASE;
+    if (strcmp(sys, "compat.probe") == 0 || strcmp(sys, "compat") == 0) return LANG_OP_COMPAT_PROBE;
+    if (strcmp(sys, "bridge.read") == 0 || strcmp(sys, "bridge.read_env") == 0 || strcmp(sys, "bridge") == 0)
+        return LANG_OP_BRIDGE_READ;
+    if (strcmp(sys, "bridge.ticks") == 0) return LANG_OP_BRIDGE_TICKS;
+    if (strcmp(sys, "bridge.width") == 0) return LANG_OP_BRIDGE_WIDTH;
+    if (strcmp(sys, "bridge.height") == 0) return LANG_OP_BRIDGE_HEIGHT;
+    if (strcmp(sys, "bridge.ready") == 0) return LANG_OP_BRIDGE_READY;
+    if (strcmp(sys, "bridge.pixel") == 0) return LANG_OP_BRIDGE_PIXEL;
+    if (strcmp(sys, "bridge.has_input") == 0) return LANG_OP_BRIDGE_HAS;
+    if (strcmp(sys, "bridge.read_input") == 0) return LANG_OP_BRIDGE_INPUT;
+    if (strcmp(sys, "bridge.freq") == 0) return LANG_OP_BRIDGE_FREQ;
+    if (strcmp(sys, "os.pump") == 0) return LANG_OP_OS_PUMP;
     return 0;
 }
 

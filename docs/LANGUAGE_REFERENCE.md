@@ -126,6 +126,34 @@ GPU 状态在 `0xE0000`。
 | `event.post(name)` | 投入软件事件 |
 | `on.click target { ... }` | 绑定点击处理 |
 
+## 操作系统桥
+
+| 写法 | 含义 |
+|---|---|
+| `platform.probe` | 平台编号，本机为 `1` |
+| `compat.probe` | 设备位：显示 1，输入 2，时间 4 |
+| `bridge.read` | 读取桥接环境 |
+| `bridge.ticks` | 时间戳 |
+| `bridge.freq` | 频率 |
+| `bridge.width` / `bridge.height` / `bridge.ready` | 显示状态 |
+| `bridge.pixel(x, y, color)` | 写桥接帧缓冲 |
+| `bridge.has_input` / `bridge.read_input` | 输入队列 |
+
+| 偏移 | 名称 |
+|---|---|
+| `0x1000` | DISPLAY_FB |
+| `0x1004` | DISPLAY_WIDTH |
+| `0x1008` | DISPLAY_HEIGHT |
+| `0x100C` | DISPLAY_PITCH |
+| `0x1010` | DISPLAY_FORMAT |
+| `0x1014` | DISPLAY_READY |
+| `0x2000` | INPUT_BUFFER |
+| `0x2004` | INPUT_HEAD |
+| `0x2008` | INPUT_TAIL |
+| `0x200C` | INPUT_READY |
+| `0x3000` | TIME_TICKS |
+| `0x3004` | TIME_FREQ |
+
 ## Wave 文件
 
 ```
@@ -143,7 +171,8 @@ GPU 状态在 `0xE0000`。
 
 | 偏移 | 用途 |
 |---|---|
-| `0x0000` 起 | `buf` |
+| `0x0000`–`0x3FFF` | 操作系统桥 |
+| `0x4000` 起 | `buf` |
 | `buf` 之后到 `0xCF000` | Tile 堆 |
 | `0xD0000` | 全局变量 |
 | `0xD8000` | Fate |

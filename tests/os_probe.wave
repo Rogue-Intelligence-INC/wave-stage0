@@ -1,0 +1,5 @@
+out platform.probe()
+out compat.probe()
+out bridge.read()
+when bridge.ticks() > 0 { out "time\n" }
+when bridge.freq() > 0 { out "freq\n" }

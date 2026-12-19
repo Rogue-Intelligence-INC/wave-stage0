@@ -1,0 +1,2 @@
+out platform.probe()
+out compat.probe()

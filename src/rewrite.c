@@ -143,7 +143,9 @@ static Op *rw_expr(Expr *e, Op *fr) {
             strncmp(e->name, "component.", 10) == 0 || strncmp(e->name, "gui.", 4) == 0 || strncmp(e->name, "keep.", 5) == 0 ||
             strncmp(e->name, "event.", 6) == 0 || strncmp(e->name, "shape.", 6) == 0 || strncmp(e->name, "pixel.", 6) == 0 ||
             strncmp(e->name, "layout.", 7) == 0 || strncmp(e->name, "gradient.", 9) == 0 ||
-            strncmp(e->name, "ui.", 3) == 0 || strcmp(e->name, "render") == 0 || strcmp(e->name, "save") == 0) {
+            strncmp(e->name, "ui.", 3) == 0 || strcmp(e->name, "render") == 0 || strcmp(e->name, "save") == 0 ||
+            strncmp(e->name, "platform.", 9) == 0 || strncmp(e->name, "compat.", 7) == 0 ||
+            strncmp(e->name, "bridge.", 7) == 0) {
             Op *o = new_op(OP_EFFECT);
             strncpy(o->sys, e->name, sizeof(o->sys) - 1);
             o->nargs = e->nargs;
@@ -180,7 +182,8 @@ static Op *rw_expr(Expr *e, Op *fr) {
                   strcmp(e->a->name, "event") == 0 || strcmp(e->a->name, "shape") == 0 ||
                   strcmp(e->a->name, "layout") == 0 || strcmp(e->a->name, "pixel") == 0 ||
                   strcmp(e->a->name, "graphics") == 0 || strcmp(e->a->name, "gradient") == 0 ||
-                  strcmp(e->a->name, "ui") == 0);
+                  strcmp(e->a->name, "ui") == 0 || strcmp(e->a->name, "platform") == 0 ||
+                  strcmp(e->a->name, "compat") == 0 || strcmp(e->a->name, "bridge") == 0);
         Op *o = new_op(OP_EFFECT);
         if (ns) {
             snprintf(o->sys, sizeof(o->sys), "%s.%s", e->a->name, e->name);
@@ -388,7 +391,9 @@ static Op *rw_stmt(Stmt *s, Op *fr) {
             strncmp(s->name, "event.", 6) == 0 || strncmp(s->name, "shape.", 6) == 0 ||
             strncmp(s->name, "pixel.", 6) == 0 ||             strncmp(s->name, "layout.", 7) == 0 || strncmp(s->name, "gradient.", 9) == 0 ||
             strncmp(s->name, "ui.", 3) == 0 ||
-            strcmp(s->name, "render") == 0 || strcmp(s->name, "save") == 0) {
+            strcmp(s->name, "render") == 0 || strcmp(s->name, "save") == 0 ||
+            strncmp(s->name, "platform.", 9) == 0 || strncmp(s->name, "compat.", 7) == 0 ||
+            strncmp(s->name, "bridge.", 7) == 0) {
             Op *o = new_op(OP_EFFECT);
             strncpy(o->sys, s->name, sizeof(o->sys) - 1);
             o->nargs = s->nargs;

@@ -1,0 +1,7 @@
+draw.rect 0 0 4 4 255
+draw.render
+bridge.read
+out bridge.ready()
+out bridge.width()
+out bridge.height()
+out peek(4100)

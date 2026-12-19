@@ -2,11 +2,15 @@
 #include "wave.h"
 #include "lang.h"
 #include "tile.h"
+#include "os.h"
 
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
 
 extern uint64_t wave_tile_dispatch(void);
 
@@ -28,6 +32,187 @@ static uint64_t rd64(uint64_t off) {
 static void wr64(uint64_t off, uint64_t v) {
     if (off + 8 > WAVE_MEM_SIZE) return;
     *(uint64_t *)(M + off) = v;
+}
+
+static uint32_t rd32(uint64_t off) {
+    if (off + 4 > WAVE_MEM_SIZE) return 0;
+    return *(uint32_t *)(M + off);
+}
+
+static void wr32(uint64_t off, uint32_t v) {
+    if (off + 4 > WAVE_MEM_SIZE) return;
+    *(uint32_t *)(M + off) = v;
+}
+
+static int g_helper_started;
+
+static uint64_t components(void);
+static uint32_t get_px(int x, int y);
+static int obj_get_c(uint64_t obj, const char *key, uint64_t *pay, uint64_t *tag);
+static void copy_wave_str(uint64_t off, char *dst, int cap);
+
+static uint64_t os_now_ticks(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static void os_refresh_time(void) {
+    wr32(OS_TIME_TICKS, (uint32_t)os_now_ticks());
+    if (rd32(OS_TIME_FREQ) == 0) wr32(OS_TIME_FREQ, 1000000000u);
+}
+
+static void os_publish_fb(void) {
+    int w = (int)*slot(LANG_SLOT_FB_W);
+    int h = (int)*slot(LANG_SLOT_FB_H);
+    uint64_t base = *slot(LANG_SLOT_FB_BASE);
+    if (!base || w < 1 || h < 1) return;
+    wr32(OS_DISPLAY_FB, (uint32_t)base);
+    wr32(OS_DISPLAY_WIDTH, (uint32_t)w);
+    wr32(OS_DISPLAY_HEIGHT, (uint32_t)h);
+    wr32(OS_DISPLAY_PITCH, (uint32_t)(w * 4));
+    wr32(OS_DISPLAY_FORMAT, 0);
+    wr32(OS_DISPLAY_READY, 1);
+    wr32(OS_COMPAT_FLAGS, rd32(OS_COMPAT_FLAGS) | OS_COMPAT_DISPLAY | OS_COMPAT_INPUT | OS_COMPAT_TIME);
+}
+
+static void os_push_event(uint64_t ev) {
+    uint32_t buf = rd32(OS_INPUT_BUFFER);
+    uint32_t head = rd32(OS_INPUT_HEAD);
+    uint32_t tail = rd32(OS_INPUT_TAIL);
+    uint32_t next;
+    if (!buf) buf = OS_INPUT_QUEUE;
+    next = (tail + 1) & (OS_INPUT_CAP - 1);
+    if (next == head) return;
+    wr64(buf + (uint64_t)tail * 8, ev);
+    wr32(OS_INPUT_TAIL, next);
+    wr32(OS_INPUT_READY, 1);
+}
+
+static int os_has_input(void) {
+    return rd32(OS_INPUT_READY) && rd32(OS_INPUT_HEAD) != rd32(OS_INPUT_TAIL);
+}
+
+static uint64_t os_pop_event(void) {
+    uint32_t buf = rd32(OS_INPUT_BUFFER);
+    uint32_t head = rd32(OS_INPUT_HEAD);
+    uint64_t ev;
+    if (!os_has_input()) return 0;
+    if (!buf) buf = OS_INPUT_QUEUE;
+    ev = rd64(buf + (uint64_t)head * 8);
+    wr32(OS_INPUT_HEAD, (head + 1) & (OS_INPUT_CAP - 1));
+    return ev;
+}
+
+static void os_hit_xy(int x, int y) {
+    uint64_t arr = components();
+    uint64_t n = rd64(arr), i, c, pay, tag;
+    for (i = 0; i < n; i++) {
+        int cx, cy, cw, ch;
+        char id[64];
+        c = rd64(rd64(arr + 16) + i * 16);
+        cx = obj_get_c(c, "x", &pay, &tag) ? (int)pay : 0;
+        cy = obj_get_c(c, "y", &pay, &tag) ? (int)pay : 0;
+        cw = obj_get_c(c, "width", &pay, &tag) ? (int)pay : 0;
+        ch = obj_get_c(c, "height", &pay, &tag) ? (int)pay : 0;
+        if (x < cx || y < cy || x >= cx + cw || y >= cy + ch) continue;
+        id[0] = 0;
+        if (obj_get_c(c, "id", &pay, &tag) && tag == TY_STR) copy_wave_str(pay, id, sizeof(id));
+        if (!id[0]) continue;
+        memset(M + WAVE_LANG_OFF + LANG_HITNAME, 0, 64);
+        strncpy((char *)(M + WAVE_LANG_OFF + LANG_HITNAME), id, 63);
+        *slot(LANG_SLOT_EVENT) = 1;
+        return;
+    }
+}
+
+static int os_read_share(OsShare *sh) {
+    FILE *f = fopen(OS_SHARE_PATH, "rb");
+    if (!f) return -1;
+    if (fread(sh, 1, sizeof(*sh), f) != sizeof(*sh) || memcmp(sh->magic, OS_SHARE_MAGIC, 8) != 0) {
+        fclose(f);
+        return -1;
+    }
+    fclose(f);
+    return 0;
+}
+
+static int os_write_share(const OsShare *sh) {
+    FILE *f;
+    mkdir("out", 0755);
+    f = fopen(OS_SHARE_PATH, "wb");
+    if (!f) return -1;
+    if (fwrite(sh, 1, sizeof(*sh), f) != sizeof(*sh)) {
+        fclose(f);
+        return -1;
+    }
+    fclose(f);
+    return 0;
+}
+
+static void os_fill_share(OsShare *sh) {
+    int w = (int)*slot(LANG_SLOT_FB_W);
+    int h = (int)*slot(LANG_SLOT_FB_H);
+    int x, y;
+    memset(sh, 0, sizeof(*sh));
+    memcpy(sh->magic, OS_SHARE_MAGIC, 8);
+    if (w < 1) w = 64;
+    if (h < 1) h = 64;
+    if (w > OS_FB_MAX_W) w = OS_FB_MAX_W;
+    if (h > OS_FB_MAX_H) h = OS_FB_MAX_H;
+    sh->width = (uint32_t)w;
+    sh->height = (uint32_t)h;
+    sh->flags = 1;
+    sh->fb_bytes = (uint32_t)(w * h * 4);
+    sh->heartbeat = 1;
+    for (y = 0; y < h; y++) {
+        for (x = 0; x < w; x++) sh->pixels[y * w + x] = get_px(x, y);
+    }
+}
+
+static void os_start_helper(void) {
+    OsShare sh;
+    if (g_helper_started) return;
+    os_fill_share(&sh);
+    if (os_write_share(&sh) != 0) return;
+    if (system("./wave_os.exe out/wave_os.bin &") == 0) {
+        g_helper_started = 1;
+        wr32(OS_HELPER_ALIVE, 1);
+        usleep(80000);
+    }
+}
+
+static void os_pump(void) {
+    OsShare sh, cur;
+    uint32_t i;
+    os_refresh_time();
+    os_publish_fb();
+    if (!g_helper_started) return;
+    if (os_read_share(&cur) != 0) return;
+    if (cur.stop) {
+        *slot(LANG_SLOT_KEEP_STOP) = 1;
+        *slot(LANG_SLOT_KEEP_RUN) = 0;
+        wr32(OS_HELPER_ALIVE, 0);
+        g_helper_started = 0;
+        return;
+    }
+    for (i = cur.in_tail; i != cur.in_head; i = (i + 1) & (OS_INPUT_CAP - 1)) {
+        os_push_event(cur.events[i]);
+    }
+    os_fill_share(&sh);
+    sh.in_head = cur.in_head;
+    sh.in_tail = cur.in_head;
+    sh.stop = cur.stop;
+    sh.heartbeat = cur.heartbeat + 1;
+    os_write_share(&sh);
+}
+
+static uint32_t os_compat(void) {
+    uint32_t flags = OS_COMPAT_TIME | OS_COMPAT_INPUT;
+    os_refresh_time();
+    if (rd32(OS_DISPLAY_READY) || *slot(LANG_SLOT_FB_BASE)) flags |= OS_COMPAT_DISPLAY;
+    wr32(OS_COMPAT_FLAGS, flags);
+    return flags;
 }
 
 static uint64_t tile_alloc(uint64_t size) {
@@ -260,6 +445,7 @@ static void ensure_fb(int w, int h) {
     *slot(LANG_SLOT_FB_W) = (uint64_t)w;
     *slot(LANG_SLOT_FB_H) = (uint64_t)h;
     *slot(LANG_SLOT_FB_BASE) = base;
+    os_publish_fb();
 }
 
 static void put_px(int x, int y, uint32_t color) {
@@ -720,7 +906,9 @@ uint64_t wave_lang_dispatch(void) {
     if (op == LANG_OP_WIN_SHOW) {
         ensure_fb((int)*slot(LANG_SLOT_FB_W), (int)*slot(LANG_SLOT_FB_H));
         gui_render();
-        *slot(LANG_SLOT_KEEP_RUN) = 1;
+        os_publish_fb();
+        os_start_helper();
+        *slot(LANG_SLOT_KEEP_RUN) = g_helper_started ? 1 : 0;
         return 0;
     }
     if (op == LANG_OP_WIN_CLOSE) {
@@ -779,16 +967,114 @@ uint64_t wave_lang_dispatch(void) {
         return ev;
     }
     if (op == LANG_OP_KEEP_TICK || op == LANG_OP_KEEP) {
+        os_pump();
         if (*slot(LANG_SLOT_KEEP_STOP)) {
             set_result(0, TY_INT);
             return 0;
+        }
+        while (os_has_input()) {
+            uint64_t ev = os_pop_event();
+            uint32_t kind = (uint32_t)(ev & 0xff);
+            if (kind == OS_EV_CLOSE) {
+                *slot(LANG_SLOT_KEEP_STOP) = 1;
+                set_result(0, TY_INT);
+                return 0;
+            }
+            if (kind == OS_EV_MOUSE) {
+                int x = (int)((ev >> 8) & 0xffff);
+                int y = (int)((ev >> 24) & 0xffff);
+                int down = (int)((ev >> 40) & 1);
+                if (down) os_hit_xy(x, y);
+            }
         }
         if (*slot(LANG_SLOT_EVENT)) {
             set_result(1, TY_INT);
             return 1;
         }
-        /* No OS display: empty poll ends the language event loop. */
+        if (*slot(LANG_SLOT_KEEP_RUN) && g_helper_started) {
+            usleep(16000);
+            set_result(1, TY_INT);
+            return 1;
+        }
         set_result(0, TY_INT);
+        return 0;
+    }
+    if (op == LANG_OP_PLATFORM_PROBE || op == LANG_OP_PLATFORM_ID) {
+        wr32(OS_PLATFORM_ID, OS_PLATFORM_LINUX);
+        wr32(OS_SYSCALL_BASE, 0);
+        set_result(OS_PLATFORM_LINUX, TY_INT);
+        return OS_PLATFORM_LINUX;
+    }
+    if (op == LANG_OP_PLATFORM_BASE) {
+        set_result(rd32(OS_SYSCALL_BASE), TY_INT);
+        return rd32(OS_SYSCALL_BASE);
+    }
+    if (op == LANG_OP_COMPAT_PROBE) {
+        uint32_t flags = os_compat();
+        set_result(flags, TY_INT);
+        return flags;
+    }
+    if (op == LANG_OP_BRIDGE_READ) {
+        uint32_t flags;
+        os_pump();
+        flags = os_compat();
+        set_result(flags, TY_INT);
+        return flags;
+    }
+    if (op == LANG_OP_BRIDGE_TICKS) {
+        os_refresh_time();
+        set_result(rd32(OS_TIME_TICKS), TY_INT);
+        return rd32(OS_TIME_TICKS);
+    }
+    if (op == LANG_OP_BRIDGE_FREQ) {
+        os_refresh_time();
+        set_result(rd32(OS_TIME_FREQ), TY_INT);
+        return rd32(OS_TIME_FREQ);
+    }
+    if (op == LANG_OP_BRIDGE_WIDTH) {
+        set_result(rd32(OS_DISPLAY_WIDTH), TY_INT);
+        return rd32(OS_DISPLAY_WIDTH);
+    }
+    if (op == LANG_OP_BRIDGE_HEIGHT) {
+        set_result(rd32(OS_DISPLAY_HEIGHT), TY_INT);
+        return rd32(OS_DISPLAY_HEIGHT);
+    }
+    if (op == LANG_OP_BRIDGE_READY) {
+        set_result(rd32(OS_DISPLAY_READY), TY_INT);
+        return rd32(OS_DISPLAY_READY);
+    }
+    if (op == LANG_OP_BRIDGE_PIXEL) {
+        uint32_t fb, pitch, format, color;
+        int x, y;
+        uint32_t *px;
+        if (nargs < 3) return 0;
+        x = (int)arg_int(0);
+        y = (int)arg_int(1);
+        color = (uint32_t)arg_int(2);
+        fb = rd32(OS_DISPLAY_FB);
+        pitch = rd32(OS_DISPLAY_PITCH);
+        format = rd32(OS_DISPLAY_FORMAT);
+        if (!rd32(OS_DISPLAY_READY) || !fb) return 0;
+        if (format == 1) {
+            uint32_t r = (color >> 16) & 0xff, g = (color >> 8) & 0xff, b = color & 0xff, a = (color >> 24) & 0xff;
+            color = (a << 24) | (r << 0) | (g << 8) | (b << 16);
+        }
+        px = (uint32_t *)(M + fb + (uint64_t)y * pitch + (uint64_t)x * 4);
+        if (fb + (uint64_t)y * pitch + (uint64_t)x * 4 + 4 <= WAVE_MEM_SIZE) *px = color;
+        return 0;
+    }
+    if (op == LANG_OP_BRIDGE_HAS) {
+        uint64_t v = os_has_input() ? 1 : 0;
+        set_result(v, TY_INT);
+        return v;
+    }
+    if (op == LANG_OP_BRIDGE_INPUT) {
+        uint64_t ev = os_pop_event();
+        set_result(ev, TY_INT);
+        return ev;
+    }
+    if (op == LANG_OP_OS_PUMP) {
+        os_pump();
         return 0;
     }
     if (op == LANG_OP_NOP) return 0;
