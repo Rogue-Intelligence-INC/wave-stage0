@@ -32,6 +32,7 @@ Wave 源码
 ```
 zig cc -std=c11 -O2 -o wave0.exe src/main.c src/lex.c src/parse.c src/rewrite.c src/derive.c src/derive_s.c src/gpu_emit.c src/fate_emit.c src/tile_emit.c src/lang_emit.c src/runtime.c src/emit.c
 zig cc -target x86_64-linux-musl -static -fPIE -pie -std=c11 -O2 -o wave src/load.c src/lang_rt.c
+zig cc -target x86_64-linux-musl -static -fPIE -pie -std=c11 -O2 -o wave0 src/main.c src/lex.c src/parse.c src/rewrite.c src/derive.c src/derive_s.c src/gpu_emit.c src/fate_emit.c src/tile_emit.c src/lang_emit.c src/runtime.c src/emit.c
 zig cc -std=c11 -O2 -o wave_gpu.exe src/wave_gpu.c
 ```
 
@@ -139,10 +140,15 @@ out fate.path()
 out fate.collapsed()
 out fate.gain()
 out fate.i()
+out fate.e()
+out fate.r()
+out fate.limit()
 out fate.ticks()
+fate.field(500, 500, 500)
+fate.limit(70)
 ```
 
-静态版本里 `fate on` 与 `fate off` 的机器码相同。
+静态版本里 `fate on` 与 `fate off` 的机器码相同。`fate.field` 同时写 Fate 场和 Tile 选池。
 
 ---
 
@@ -271,7 +277,7 @@ keep
 out "done\n"
 ```
 
-`keep` 维持窗口、组件和事件绑定。没有操作系统显示时，空事件队列会让 `keep` 返回。`keep.stop()` 结束循环。
+`keep` 维持窗口、组件和事件绑定，并从桥接输入队列取事件。没有窗口助手时，空事件队列会让 `keep` 返回。`keep.stop()` 或 Esc 结束循环。
 
 ---
 
@@ -282,10 +288,26 @@ syscall.open(path, flags, mode)
 syscall.read(fd, addr, len)
 syscall.write(fd, addr, len)
 syscall.close(fd)
+syscall.mkdir(path, mode)
+syscall.rmdir(path)
+syscall.unlink(path)
+syscall.chdir(path)
+syscall.getcwd(addr, len)
+syscall.rename(old, new)
+syscall.getdents(fd, addr, len)
+syscall.stat(path, addr)
+syscall.getpid()
+syscall.fork()
+syscall.wait(pid)
+syscall.exec(path)
+syscall.exec2(path, arg)
+syscall.exec4(path, a, b, c)
 syscall.exit(0)
 ```
 
-`buf name size` 绑定线性内存。`peek` / `poke` 按字节访问。`argc` / `arglen` / `argbyte` 读进程参数。
+`buf name size` 绑定线性内存。`peek` / `poke` 按字节访问。`peek32` / `poke32` 按 32 位访问。`argc` / `arglen` / `argbyte` 读进程参数。
+
+动态版本还可以用 `fs.list` `fs.cwd` `fs.read` `fs.write` `fs.mkdir` `fs.remove` `fs.chdir` `fs.copy`，以及 `sys.run` `sys.compile` `sys.pid`。
 
 ---
 
@@ -297,21 +319,21 @@ check.exe
 check.exe boot
 ```
 
-动态版本、静态版本和自举固定点都必须通过。
+动态版本、静态版本、CLI、Val OS、独立 `--elf`（`elfdyn`）、7 项回归门禁（`shadow` / `strloop` / `negfloat` / `intmin` / `topret` / `divzero` / `intmindiv`）与自举不动点都必须通过；门禁同时校验 stdout 与退出码（正常 `rc == 0`，除零/溢出保护 `rc == 1`）。
 
 ---
 
 ## 16. 自举
 
-`wavec.wave` 是用 Wave 写的整数编译器。
+`wavec.wave` 是用 Wave 写的整数子集编译器（支持函数参数遮蔽同名全局变量）。
 
 ```
-wave0 wavec.wave -o out/boot_c0.wave
-wave out/boot_c0.wave wavec.wave out/boot_b1.wave
-wave out/boot_b1.wave wavec.wave out/boot_b2.wave
+wave0.exe wavec.wave -o out/boot_c0.wave
+./wave out/boot_c0.wave wavec.wave out/boot_b1.wave
+./wave out/boot_b1.wave wavec.wave out/boot_b2.wave
 ```
 
-`out/boot_b1.wave` 与 `out/boot_b2.wave` 字节相同。
+`out/boot_b1.wave` 与 `out/boot_b2.wave` 字节完全相同（53,524 字节，SHA256 `1ABF762921E9F70A48FD169782F181C98ACD56A726275E88F348F1578B251535`）。完整动态语言自举为 Stage 2 目标。
 
 ---
 
@@ -320,10 +342,12 @@ wave out/boot_b1.wave wavec.wave out/boot_b2.wave
 装载器填写标准地址。程序只读写这些地址，或调用：
 
 ```wave
+bare.full_init
 out platform.probe()
 out compat.probe()
 out bridge.read()
 out bridge.ticks()
+fate.observe()
 ```
 
 | 偏移 | 含义 |
@@ -341,13 +365,71 @@ out bridge.ticks()
 | `0x3000` | 时间戳 |
 | `0x3004` | 频率 |
 
-`platform.probe` 在本机 Linux 装载器上返回 `1`。  
-`compat.probe` 返回设备位：显示 `1`，输入 `2`，时间 `4`。  
+`platform.probe` 用 getpid 探测。本机 Linux 装载器返回 `1`。  
+`compat.probe` 返回设备位：显示 `1`，输入 `2`，时间 `4`，存储 `8`。显示发布后为 `15`。  
+`bridge.read` 在显示未就绪时返回 `0`。  
+`bare.full_init` 确认协议，并在需要时发布 64×64 软件显示。  
+绘图读写桥接帧缓冲。`keep` 与 `event.poll` 消费桥接输入队列。按键以扫描码进入队列，Esc 为 `0x01`。  
+Fate 用 `fate.observe` 读取显示、输入、像素和帧时间。  
 `buf` 从 `0x4000` 起分配，避免覆盖桥接协议。
 
-`window.show` 发布帧缓冲。`wave_os.exe` 可用时打开窗口，`keep` 维持到关闭。没有窗口助手时，`keep` 在空事件队列后返回。
+`window.show` 发布帧缓冲。`wave_os.exe` 可用时打开窗口，`keep` 维持到关闭或 Esc。没有窗口助手时，`keep` 在空事件队列后返回。  
+规则文件：`rules/bridge.wave`、`rules/bare_init.wave`、`rules/fate_adapt.wave`。
 
-## 18. 文件
+## 18. 命令行系统
+
+GUI 先不做。完整命令行系统在 `system/cli.wave`。
+
+```
+wave0.exe system/cli.wave -o out/cli.wave
+```
+
+在 WSL 中：
+
+```
+./wave out/cli.wave
+./wave out/cli.wave echo hello
+./wave out/cli.wave ls
+```
+
+命令：`help` `ls` `cd` `pwd` `cat` `mkdir` `rm` `cp` `mv` `echo` `uname` `free` `fate` `probe` `time` `pid` `run` `compile` `clear` `exit`。
+
+`peek32(addr)` 按 32 位读取桥接字段。读 `0x3000` 时时间戳会刷新。
+
+## 19. Val OS
+
+Val OS 用 Wave 写在 `val/`。C 只保留编译器、装载器和机器 syscall。
+
+```
+wave0.exe val/val.wave -o out/val.wave
+```
+
+在 WSL 中：
+
+```
+./wave out/val.wave
+./wave out/val.wave uname
+./wave out/val.wave ls val
+```
+
+交互启动走 Fate 引导：唤醒、读记忆、探测硬件、初始化四池、探测 GPU，再跳到内核。记忆写在 `out/val_fate.mem`。硬件未变时走快速引导。当前宿主已经是 64 位，引导记录这一模式。用户名和密码都是 `val`。
+
+| 文件 | 作用 |
+|---|---|
+| `val/val.wave` | 入口 |
+| `val/boot.wave` | Fate 引导与持久记忆 |
+| `val/kernel.wave` | 决策、适应、模式 |
+| `val/gpu.wave` | GPU 探测 |
+| `val/fs.wave` | 目录与文件，走 syscall |
+| `val/proc.wave` | `fork` / `exec` / `wait` |
+| `val/user.wave` | 登录 |
+| `val/shell.wave` | 命令行 |
+
+命令：`help` `ls` `cd` `pwd` `cat` `mkdir` `rm` `cp` `mv` `echo` `uname` `ps` `top` `free` `fate` `mode` `gpu` `boot` `probe` `time` `pid` `run` `compile` `clear` `exit`。
+
+`mode performance` 把 Fate 上限设为 `65`，`balanced` 为 `70`，`powersave` 为 `80`。每条命令后 Fate 再观察桥接并按画质、批大小和 Tile 使用率适应。
+
+## 20. 文件
 
 ```
 wave-stage0/
@@ -358,9 +440,11 @@ wave-stage0/
 │   ├── SYNTAX.md
 │   └── LANGUAGE_REFERENCE.md
 ├── src/                 编译器、装载器、运行时
-├── rules/               use 入口
+├── rules/               use 入口，含 bridge / bare_init / fate_adapt
 ├── tests/               语言与运行时用例
 ├── gates/               门禁
+├── system/cli.wave      命令行系统
+├── val/                 Wave 写的 Val OS，含 Fate 引导与 GPU
 ├── wavec.wave           自举编译器
 └── src/wave_os.c        窗口助手
 ```

@@ -1,0 +1,3 @@
+use val/proc
+out vps_pid() > 0
+out vps_run("out/hello_cli.wave")

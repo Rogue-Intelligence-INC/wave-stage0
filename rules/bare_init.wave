@@ -1,0 +1,9 @@
+# Hosted bare init. Confirms the loader protocol and publishes a software display.
+# This environment cannot program VBE; the bridge remains the only display contract.
+
+fn bare_full_init {
+    platform.probe()
+    compat.probe()
+    bare.full_init()
+    -> bridge.read()
+}

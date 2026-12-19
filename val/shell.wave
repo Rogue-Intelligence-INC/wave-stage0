@@ -1,0 +1,417 @@
+# Val Fate shell. Commands follow the original Val OS CLI.
+
+buf line 256
+buf arg 256
+buf arg2 256
+line_n = 0
+stopped = 0
+
+fn cmd_is name {
+    n = len(name)
+    when line_n < n { -> 0 }
+    i = 0
+    loop {
+        when i >= n {
+            when line_n == n { -> 1 }
+            -> line[n] == 32
+        }
+        when line[i] != name[i] { -> 0 }
+        i = i + 1
+    }
+    -> 0
+}
+
+fn skip_word start {
+    i = start
+    loop {
+        when i >= line_n { -> i }
+        when line[i] == 32 { -> i }
+        i = i + 1
+    }
+    -> i
+}
+
+fn skip_space start {
+    i = start
+    loop {
+        when i >= line_n { -> i }
+        when line[i] != 32 { -> i }
+        i = i + 1
+    }
+    -> i
+}
+
+fn copy_from start dst {
+    i = skip_space(start)
+    j = 0
+    loop {
+        when i >= line_n { break }
+        when line[i] == 32 { break }
+        dst[j] = line[i]
+        i = i + 1
+        j = j + 1
+    }
+    dst[j] = 0
+    -> j
+}
+
+fn first_arg {
+    -> skip_space(skip_word(0))
+}
+
+fn second_arg {
+    -> skip_space(skip_word(first_arg()))
+}
+
+fn out_bytes b n {
+    i = 0
+    loop {
+        when i >= n { break }
+        putchar(b[i])
+        i = i + 1
+    }
+    putchar(10)
+}
+
+fn load_argv_line {
+    i = 1
+    n = 0
+    loop {
+        when i >= argc() { break }
+        when n > 0 {
+            line[n] = 32
+            n = n + 1
+        }
+        j = 0
+        L = arglen(i)
+        loop {
+            when j >= L { break }
+            line[n] = argbyte(i, j)
+            n = n + 1
+            j = j + 1
+        }
+        i = i + 1
+    }
+    line[n] = 0
+    line_n = n
+}
+
+fn read_line {
+    n = 0
+    loop {
+        c = getchar()
+        when c < 0 {
+            line[n] = 0
+            line_n = n
+            -> 0
+        }
+        when c == 10 {
+            line[n] = 0
+            line_n = n
+            -> 1
+        }
+        when c != 13 {
+            when n < 250 {
+                line[n] = c
+                n = n + 1
+            }
+        }
+    }
+    -> 0
+}
+
+fn do_help {
+    out "help ls cd pwd cat mkdir rm cp mv echo\n"
+    out "uname ps top free fate mode gpu boot probe time pid run compile clear exit\n"
+}
+
+fn do_ls {
+    p = first_arg()
+    when p >= line_n {
+        vfs_list(".")
+    } otherwise {
+        copy_from(p, arg)
+        vfs_list(arg)
+    }
+}
+
+fn do_cd {
+    when first_arg() >= line_n {
+        out "cd needs a path\n"
+        -> 0
+    }
+    copy_from(first_arg(), arg)
+    when vfs_cd(arg) < 0 { out "cd failed\n" }
+}
+
+fn do_cat {
+    when first_arg() >= line_n {
+        out "cat needs a file\n"
+        -> 0
+    }
+    copy_from(first_arg(), arg)
+    when vfs_cat(arg) != 0 { out "cat failed\n" }
+}
+
+fn do_mkdir {
+    when first_arg() >= line_n {
+        out "mkdir needs a path\n"
+        -> 0
+    }
+    copy_from(first_arg(), arg)
+    when vfs_mkdir(arg) < 0 { out "mkdir failed\n" }
+}
+
+fn do_rm {
+    when first_arg() >= line_n {
+        out "rm needs a path\n"
+        -> 0
+    }
+    copy_from(first_arg(), arg)
+    when vfs_rm(arg) < 0 { out "rm failed\n" }
+}
+
+fn do_cp {
+    when second_arg() >= line_n {
+        out "cp needs two paths\n"
+        -> 0
+    }
+    copy_from(first_arg(), arg)
+    copy_from(second_arg(), arg2)
+    when vfs_cp(arg, arg2) != 0 { out "cp failed\n" }
+}
+
+fn do_mv {
+    when second_arg() >= line_n {
+        out "mv needs two paths\n"
+        -> 0
+    }
+    copy_from(first_arg(), arg)
+    copy_from(second_arg(), arg2)
+    when vfs_mv(arg, arg2) < 0 { out "mv failed\n" }
+}
+
+fn do_echo {
+    p = first_arg()
+    out_bytes(line + p, line_n - p)
+}
+
+fn do_uname {
+    out "Val-OS Wave x86_64\n"
+}
+
+fn tile_pool_used i {
+    -> peek64(888832 + 128 + i * 32 + 24)
+}
+
+fn do_free {
+    out tile.used()
+    out tile.size()
+    out tile.ratio()
+    out tile.pools()
+    out tile_pool_used(0)
+    out tile_pool_used(1)
+    out tile_pool_used(2)
+    out tile_pool_used(3)
+}
+
+fn do_fate {
+    out fate.on()
+    out fate.ticks()
+    out fate.i()
+    out fate.e()
+    out fate.r()
+    out fate.limit()
+    out fate.quality()
+    out fate.batch()
+    out fate.collapsed()
+    out fate_decide_pool(16)
+}
+
+fn do_gpu {
+    val_gpu_probe()
+    val_gpu_status()
+}
+
+fn do_boot {
+    out boot_kind
+    out boot_mode_bits
+    out val_kernel_base
+    out val_gpu_ok
+}
+
+fn do_mode {
+    when first_arg() >= line_n {
+        out val_mode
+        -> 0
+    }
+    copy_from(first_arg(), arg)
+    when arg[0] == 112 {
+        when arg[1] == 101 { val_set_mode(1) }
+        when arg[1] == 111 { val_set_mode(3) }
+    }
+    when arg[0] == 98 { val_set_mode(2) }
+    out val_mode
+}
+
+fn do_probe {
+    out platform.probe()
+    out compat.probe()
+    out bridge.ticks()
+}
+
+fn do_time {
+    out peek32(12288)
+    out peek32(12292)
+}
+
+fn do_top {
+    out peek32(12288)
+    out tile.used()
+    out tile.size()
+    out vps_pid()
+    out fate.on()
+}
+
+fn do_run {
+    when first_arg() >= line_n {
+        out "run needs a wave file\n"
+        -> 0
+    }
+    copy_from(first_arg(), arg)
+    out vps_run(arg)
+}
+
+fn do_compile {
+    when second_arg() >= line_n {
+        out "compile needs source and output\n"
+        -> 0
+    }
+    copy_from(first_arg(), arg)
+    copy_from(second_arg(), arg2)
+    out vps_compile(arg, arg2)
+}
+
+fn dispatch {
+    fate on
+    when line_n == 0 { -> 0 }
+    when cmd_is("help") {
+        do_help()
+        -> 0
+    }
+    when cmd_is("ls") {
+        do_ls()
+        -> 0
+    }
+    when cmd_is("cd") {
+        do_cd()
+        -> 0
+    }
+    when cmd_is("pwd") {
+        vfs_pwd()
+        -> 0
+    }
+    when cmd_is("cat") {
+        do_cat()
+        -> 0
+    }
+    when cmd_is("mkdir") {
+        do_mkdir()
+        -> 0
+    }
+    when cmd_is("rm") {
+        do_rm()
+        -> 0
+    }
+    when cmd_is("cp") {
+        do_cp()
+        -> 0
+    }
+    when cmd_is("mv") {
+        do_mv()
+        -> 0
+    }
+    when cmd_is("echo") {
+        do_echo()
+        -> 0
+    }
+    when cmd_is("uname") {
+        do_uname()
+        -> 0
+    }
+    when cmd_is("ps") {
+        vfs_ps()
+        -> 0
+    }
+    when cmd_is("top") {
+        do_top()
+        -> 0
+    }
+    when cmd_is("free") {
+        do_free()
+        -> 0
+    }
+    when cmd_is("fate") {
+        do_fate()
+        -> 0
+    }
+    when cmd_is("mode") {
+        do_mode()
+        -> 0
+    }
+    when cmd_is("gpu") {
+        do_gpu()
+        -> 0
+    }
+    when cmd_is("boot") {
+        do_boot()
+        -> 0
+    }
+    when cmd_is("probe") {
+        do_probe()
+        -> 0
+    }
+    when cmd_is("time") {
+        do_time()
+        -> 0
+    }
+    when cmd_is("pid") {
+        out vps_pid()
+        -> 0
+    }
+    when cmd_is("run") {
+        do_run()
+        -> 0
+    }
+    when cmd_is("compile") {
+        do_compile()
+        -> 0
+    }
+    when cmd_is("clear") {
+        emit "\x1b[2J\x1b[H"
+        -> 0
+    }
+    when cmd_is("exit") {
+        stopped = 1
+        -> 0
+    }
+    out "unknown command\n"
+}
+
+fn val_shell_args {
+    load_argv_line()
+    dispatch()
+    val_adapt()
+}
+
+fn val_shell {
+    out "Welcome to Val-OS Fate Shell\n"
+    loop {
+        emit "val@val-os$ "
+        alive = read_line()
+        dispatch()
+        val_adapt()
+        when stopped { break }
+        when alive == 0 { break }
+    }
+}

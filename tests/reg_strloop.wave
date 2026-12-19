@@ -1,0 +1,10 @@
+i = 0
+hits = 0
+loop {
+    when i >= 100000 { break }
+    s = "Wave"
+    when s == "Wave" { hits = hits + 1 }
+    i = i + 1
+}
+out hits
+out tile.used()

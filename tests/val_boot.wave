@@ -1,0 +1,4 @@
+use val/gpu
+use val/boot
+use val/kernel
+out val_fate_boot(0)

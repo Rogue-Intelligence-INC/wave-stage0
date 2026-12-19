@@ -1,0 +1,10 @@
+bare.full_init
+out peek32(4100)
+a = peek32(12288)
+loop {
+    b = peek32(12288)
+    when b != a {
+        out "tick\n"
+        break
+    }
+}

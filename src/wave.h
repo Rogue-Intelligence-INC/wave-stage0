@@ -53,7 +53,7 @@ typedef struct Lexer {
 } Lexer;
 
 typedef enum {
-    EX_INT, EX_FLOAT, EX_STR, EX_VAR, EX_INDEX, EX_DOT, EX_CALL, EX_MCALL, EX_PEEK, EX_PEEK64,
+    EX_INT, EX_FLOAT, EX_STR, EX_VAR, EX_INDEX, EX_DOT, EX_CALL, EX_MCALL, EX_PEEK, EX_PEEK32, EX_PEEK64,
     EX_UNARY, EX_BIN, EX_ARRAY, EX_OBJECT
 } ExKind;
 
@@ -76,7 +76,7 @@ struct Expr {
 
 typedef enum {
     ST_ASSIGN, ST_INDEX_ASSIGN, ST_FIELD_ASSIGN, ST_OUT_STR, ST_OUT_EXPR, ST_BYTE,
-    ST_BUF, ST_POKE, ST_PEEK, ST_WHEN, ST_LOOP, ST_BREAK, ST_RET,
+    ST_BUF, ST_POKE, ST_POKE32, ST_PEEK, ST_WHEN, ST_LOOP, ST_BREAK, ST_RET,
     ST_FN, ST_CALL, ST_UNIFIED, ST_FATE, ST_SYSCALL, ST_SET, ST_EMIT,
     ST_GPU, ST_GPURULE, ST_POKE64, ST_LIMIT,
     ST_DB, ST_USE, ST_KEEP, ST_DRAW, ST_PIPE, ST_GUI
@@ -115,7 +115,7 @@ typedef enum {
     OP_LIT, OP_LOAD, OP_STORE, OP_ALU, OP_CMP, OP_REF, OP_LOAD8, OP_STORE8,
     OP_LINK, OP_EFFECT, OP_LEAVE, OP_SEQ, OP_FRAME, OP_PARAM,
     OP_INDEX, OP_INDEX_SET, OP_MAKEARR, OP_MAKEOBJ, OP_LEN, OP_LOGIC,
-    OP_PEEK64, OP_POKE64
+    OP_PEEK32, OP_POKE32, OP_PEEK64, OP_POKE64
 } OpKind;
 
 typedef enum { FR_PROG, FR_BOUND, FR_LOOP, FR_DECIDE } FrameKind;
@@ -171,6 +171,8 @@ void derive_x86_64(Op *root, Field field, Image *img);
 void derive_x86_64_static(Op *root, Field field, Image *img);
 
 int emit_elf(const char *path, const Image *img);
+int emit_pe(const char *path, const Image *img);
+int emit_macho(const char *path, const Image *img);
 int emit_wave(const char *path, const Image *img);
 
 #endif

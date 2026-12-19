@@ -1,5 +1,6 @@
 #include "derive_priv.h"
 #include "fate.h"
+#include "tile.h"
 
 #include <string.h>
 
@@ -52,6 +53,21 @@ static void tag_int(Ctx *C, int dyn) {
     }
 }
 
+static void unbox_if(Ctx *C, int dyn) {
+    if (!dyn) return;
+    e8(C, 0x48); e8(C, 0x83); e8(C, 0xfa); e8(C, TY_INT);
+    e8(C, 0x0f); e8(C, 0x84); size_t ok = here(C); e32(C, 0);
+    e8(C, 0x48); e8(C, 0xc7); e8(C, 0xc7); e32(C, 1);
+    e8(C, 0x48); e8(C, 0xc7); e8(C, 0xc0); e32(C, 60);
+    e8(C, 0x0f); e8(C, 0x05);
+    patch32(C, ok, (uint32_t)(here(C) - (ok + 4)));
+}
+
+static void store_tile_rax(Ctx *C, int slot) {
+    e8(C, 0x48); e8(C, 0xbb); e64(C, WAVE_MEM_BASE + WAVE_TILE_OFF + (uint64_t)slot);
+    e8(C, 0x48); e8(C, 0x89); e8(C, 0x03);
+}
+
 void emit_fate_boot(Ctx *C, Field field) {
     store_slot_imm(C, FATE_SLOT_ON, C->img->fate ? 1 : 0);
     store_slot_imm(C, FATE_SLOT_COLLAPSED, 0);
@@ -67,6 +83,12 @@ void emit_fate_boot(Ctx *C, Field field) {
     store_slot_imm(C, FATE_SLOT_USAGE, 0);
     store_slot_imm(C, FATE_SLOT_PREV_GAIN, 0);
     store_slot_imm(C, FATE_SLOT_GPU, 0);
+    store_slot_imm(C, FATE_SLOT_DISPLAY, 0);
+    store_slot_imm(C, FATE_SLOT_INPUT, 0);
+    store_slot_imm(C, FATE_SLOT_PIXELS, 0);
+    store_slot_imm(C, FATE_SLOT_QUALITY, 1000);
+    store_slot_imm(C, FATE_SLOT_BATCH, 1);
+    store_slot_imm(C, FATE_SLOT_FRAME_DT, 0);
 }
 
 void emit_fate_choose(Ctx *C) {
@@ -91,7 +113,7 @@ void emit_fate_measure_end(Ctx *C) {
     call_fate(C);
 }
 
-int emit_fate_eval(Ctx *C, Op *o, int dyn) {
+int emit_fate_eval(Ctx *C, Op *o, int dyn, GpuEvalFn eval) {
     if (!o || o->kind != OP_EFFECT) return 0;
     if (strcmp(o->sys, "fate.on") == 0) {
         load_slot_rax(C, FATE_SLOT_ON);
@@ -118,17 +140,87 @@ int emit_fate_eval(Ctx *C, Op *o, int dyn) {
         tag_int(C, dyn);
         return 1;
     }
+    if (strcmp(o->sys, "fate.e") == 0) {
+        load_slot_rax(C, FATE_SLOT_E);
+        tag_int(C, dyn);
+        return 1;
+    }
+    if (strcmp(o->sys, "fate.r") == 0) {
+        load_slot_rax(C, FATE_SLOT_R);
+        tag_int(C, dyn);
+        return 1;
+    }
+    if (strcmp(o->sys, "fate.limit") == 0) {
+        if (o->nargs >= 1 && eval) {
+            eval(C, o->args[0]);
+            unbox_if(C, dyn);
+            store_slot_rax(C, FATE_SLOT_LIMIT);
+            tag_int(C, dyn);
+            return 1;
+        }
+        load_slot_rax(C, FATE_SLOT_LIMIT);
+        tag_int(C, dyn);
+        return 1;
+    }
+    if (strcmp(o->sys, "fate.field") == 0) {
+        if (o->nargs < 3 || !eval) die("fate.field needs i e r");
+        eval(C, o->args[0]);
+        unbox_if(C, dyn);
+        store_slot_rax(C, FATE_SLOT_I);
+        store_tile_rax(C, TILE_SLOT_I);
+        eval(C, o->args[1]);
+        unbox_if(C, dyn);
+        store_slot_rax(C, FATE_SLOT_E);
+        store_tile_rax(C, TILE_SLOT_E);
+        eval(C, o->args[2]);
+        unbox_if(C, dyn);
+        store_slot_rax(C, FATE_SLOT_R);
+        store_tile_rax(C, TILE_SLOT_R);
+        tag_int(C, dyn);
+        return 1;
+    }
     if (strcmp(o->sys, "fate.ticks") == 0) {
         load_slot_rax(C, FATE_SLOT_TICKS);
+        tag_int(C, dyn);
+        return 1;
+    }
+    if (strcmp(o->sys, "fate.has_display") == 0) {
+        load_slot_rax(C, FATE_SLOT_DISPLAY);
+        tag_int(C, dyn);
+        return 1;
+    }
+    if (strcmp(o->sys, "fate.has_input") == 0) {
+        load_slot_rax(C, FATE_SLOT_INPUT);
+        tag_int(C, dyn);
+        return 1;
+    }
+    if (strcmp(o->sys, "fate.pixels") == 0) {
+        load_slot_rax(C, FATE_SLOT_PIXELS);
+        tag_int(C, dyn);
+        return 1;
+    }
+    if (strcmp(o->sys, "fate.quality") == 0) {
+        load_slot_rax(C, FATE_SLOT_QUALITY);
+        tag_int(C, dyn);
+        return 1;
+    }
+    if (strcmp(o->sys, "fate.batch") == 0) {
+        load_slot_rax(C, FATE_SLOT_BATCH);
+        tag_int(C, dyn);
+        return 1;
+    }
+    if (strcmp(o->sys, "fate.observe") == 0) {
+        store_slot_imm(C, FATE_SLOT_OP, FATE_OP_OBSERVE);
+        call_fate(C);
         tag_int(C, dyn);
         return 1;
     }
     return 0;
 }
 
-int emit_fate_effect(Ctx *C, Op *o, int dyn) {
+int emit_fate_effect(Ctx *C, Op *o, int dyn, GpuEvalFn eval) {
     if (!o || o->kind != OP_EFFECT) return 0;
-    if (emit_fate_eval(C, o, dyn)) return 1;
+    if (emit_fate_eval(C, o, dyn, eval)) return 1;
     if (strcmp(o->sys, "fate_on") == 0) {
         if (C->img->fate) store_slot_imm(C, FATE_SLOT_ON, 1);
         return 1;
@@ -139,6 +231,12 @@ int emit_fate_effect(Ctx *C, Op *o, int dyn) {
     }
     if (strcmp(o->sys, "fate_limit") == 0) {
         if (C->img->fate) store_slot_imm(C, FATE_SLOT_LIMIT, (uint64_t)o->ival);
+        return 1;
+    }
+    if (strcmp(o->sys, "fate.observe") == 0) {
+        store_slot_imm(C, FATE_SLOT_OP, FATE_OP_OBSERVE);
+        call_fate(C);
+        tag_int(C, dyn);
         return 1;
     }
     return 0;

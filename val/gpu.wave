@@ -1,0 +1,16 @@
+# Val GPU. Probe the device through the Wave GPU path.
+
+val_gpu_ok = 0
+
+fn val_gpu_probe {
+    gpu on
+    gpu.rule orbital entropy op add size 64
+    val_gpu_ok = gpu.used()
+    -> val_gpu_ok
+}
+
+fn val_gpu_status {
+    out val_gpu_ok
+    out gpu.used()
+    out gpu.last()
+}

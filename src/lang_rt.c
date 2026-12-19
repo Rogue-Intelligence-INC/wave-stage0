@@ -8,7 +8,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -208,11 +211,60 @@ static void os_pump(void) {
 }
 
 static uint32_t os_compat(void) {
-    uint32_t flags = OS_COMPAT_TIME | OS_COMPAT_INPUT;
+    uint32_t flags = 0;
     os_refresh_time();
-    if (rd32(OS_DISPLAY_READY) || *slot(LANG_SLOT_FB_BASE)) flags |= OS_COMPAT_DISPLAY;
+    if (rd32(OS_TIME_FREQ)) flags |= OS_COMPAT_TIME;
+    if (rd32(OS_INPUT_READY)) flags |= OS_COMPAT_INPUT;
+    if (rd32(OS_DISPLAY_READY)) flags |= OS_COMPAT_DISPLAY;
+    if (access(".", R_OK) == 0) flags |= OS_COMPAT_STORAGE;
     wr32(OS_COMPAT_FLAGS, flags);
     return flags;
+}
+
+static int os_try_linux(void) {
+    long pid = syscall(SYS_getpid);
+    return pid > 0;
+}
+
+static int os_try_macos(void) {
+    long pid = syscall(0x2000014);
+    return pid > 0;
+}
+
+static uint32_t os_platform_probe(void) {
+    if (os_try_linux()) {
+        wr32(OS_PLATFORM_ID, OS_PLATFORM_LINUX);
+        wr32(OS_SYSCALL_BASE, 0);
+        return OS_PLATFORM_LINUX;
+    }
+    if (os_try_macos()) {
+        wr32(OS_PLATFORM_ID, OS_PLATFORM_MACOS);
+        wr32(OS_SYSCALL_BASE, 0x2000000);
+        return OS_PLATFORM_MACOS;
+    }
+    wr32(OS_PLATFORM_ID, OS_PLATFORM_WAVE);
+    wr32(OS_SYSCALL_BASE, 0);
+    return OS_PLATFORM_WAVE;
+}
+
+static uint64_t fb_base(void) {
+    if (rd32(OS_DISPLAY_READY) && rd32(OS_DISPLAY_FB)) return rd32(OS_DISPLAY_FB);
+    return *slot(LANG_SLOT_FB_BASE);
+}
+
+static int fb_w(void) {
+    if (rd32(OS_DISPLAY_READY) && rd32(OS_DISPLAY_WIDTH)) return (int)rd32(OS_DISPLAY_WIDTH);
+    return (int)*slot(LANG_SLOT_FB_W);
+}
+
+static int fb_h(void) {
+    if (rd32(OS_DISPLAY_READY) && rd32(OS_DISPLAY_HEIGHT)) return (int)rd32(OS_DISPLAY_HEIGHT);
+    return (int)*slot(LANG_SLOT_FB_H);
+}
+
+static uint32_t fb_pitch(void) {
+    if (rd32(OS_DISPLAY_READY) && rd32(OS_DISPLAY_PITCH)) return rd32(OS_DISPLAY_PITCH);
+    return (uint32_t)fb_w() * 4;
 }
 
 static uint64_t tile_alloc(uint64_t size) {
@@ -432,12 +484,20 @@ static double arg_num(int i) {
 
 static void ensure_fb(int w, int h) {
     uint64_t base, bytes;
+    if (rd32(OS_DISPLAY_READY) && rd32(OS_DISPLAY_FB) && w < 1 && h < 1) {
+        w = (int)rd32(OS_DISPLAY_WIDTH);
+        h = (int)rd32(OS_DISPLAY_HEIGHT);
+    }
     if (w < 1) w = 64;
     if (h < 1) h = 64;
     if (w > 320) w = 320;
     if (h > 240) h = 240;
-    if (*slot(LANG_SLOT_FB_BASE) && (int)*slot(LANG_SLOT_FB_W) == w && (int)*slot(LANG_SLOT_FB_H) == h)
+    if (fb_base() && fb_w() == w && fb_h() == h) {
+        *slot(LANG_SLOT_FB_W) = (uint64_t)w;
+        *slot(LANG_SLOT_FB_H) = (uint64_t)h;
+        *slot(LANG_SLOT_FB_BASE) = fb_base();
         return;
+    }
     bytes = (uint64_t)w * (uint64_t)h * 4;
     base = tile_alloc(bytes);
     if (!base) return;
@@ -449,23 +509,42 @@ static void ensure_fb(int w, int h) {
 }
 
 static void put_px(int x, int y, uint32_t color) {
-    int w = (int)*slot(LANG_SLOT_FB_W);
-    int h = (int)*slot(LANG_SLOT_FB_H);
-    uint64_t base = *slot(LANG_SLOT_FB_BASE);
+    int w = fb_w();
+    int h = fb_h();
+    uint64_t base = fb_base();
+    uint32_t pitch = fb_pitch();
+    uint32_t format = rd32(OS_DISPLAY_FORMAT);
     uint32_t *px;
+    if (!base) {
+        ensure_fb(w, h);
+        base = fb_base();
+        w = fb_w();
+        h = fb_h();
+        pitch = fb_pitch();
+    }
     if (!base || x < 0 || y < 0 || x >= w || y >= h) return;
-    px = (uint32_t *)(M + base);
-    px[y * w + x] = color;
+    if (format == 1) {
+        uint32_t r = (color >> 16) & 0xff, g = (color >> 8) & 0xff, b = color & 0xff, a = (color >> 24) & 0xff;
+        color = (a << 24) | (r << 0) | (g << 8) | (b << 16);
+    }
+    px = (uint32_t *)(M + base + (uint64_t)y * pitch + (uint64_t)x * 4);
+    *px = color;
 }
 
 static uint32_t get_px(int x, int y) {
-    int w = (int)*slot(LANG_SLOT_FB_W);
-    int h = (int)*slot(LANG_SLOT_FB_H);
-    uint64_t base = *slot(LANG_SLOT_FB_BASE);
-    uint32_t *px;
+    int w = fb_w();
+    int h = fb_h();
+    uint64_t base = fb_base();
+    uint32_t pitch = fb_pitch();
+    uint32_t color;
+    uint32_t format = rd32(OS_DISPLAY_FORMAT);
     if (!base || x < 0 || y < 0 || x >= w || y >= h) return 0;
-    px = (uint32_t *)(M + base);
-    return px[y * w + x];
+    color = *(uint32_t *)(M + base + (uint64_t)y * pitch + (uint64_t)x * 4);
+    if (format == 1) {
+        uint32_t r = color & 0xff, g = (color >> 8) & 0xff, b = (color >> 16) & 0xff, a = (color >> 24) & 0xff;
+        color = (a << 24) | (r << 16) | (g << 8) | b;
+    }
+    return color;
 }
 
 static void raster_rect(int x, int y, int w, int h, uint32_t color) {
@@ -666,7 +745,10 @@ static void path_from_arg(int i, char *dst, int cap) {
         dst[cap - 1] = 0;
         return;
     }
-    if (pay < WAVE_MEM_SIZE) copy_wave_str(pay, dst, cap);
+    if (pay < WAVE_MEM_SIZE) {
+        strncpy(dst, (const char *)(M + pay), (size_t)cap - 1);
+        dst[cap - 1] = 0;
+    }
 }
 
 static uint64_t components(void) {
@@ -711,6 +793,7 @@ uint64_t wave_lang_dispatch(void) {
     int nargs = (int)*slot(LANG_SLOT_NARGS);
     char name[64], path[256], text[128];
     M = (uint8_t *)(uintptr_t)WAVE_MEM_BASE;
+    os_refresh_time();
     memcpy(name, M + WAVE_LANG_OFF + LANG_NAME, 63);
     name[63] = 0;
     set_result(0, TY_INT);
@@ -948,6 +1031,7 @@ uint64_t wave_lang_dispatch(void) {
             memset(M + WAVE_LANG_OFF + LANG_HITNAME, 0, 64);
             strncpy((char *)(M + WAVE_LANG_OFF + LANG_HITNAME), text, 63);
             *slot(LANG_SLOT_EVENT) = 1;
+            os_push_event(4);
         }
         return 0;
     }
@@ -962,7 +1046,10 @@ uint64_t wave_lang_dispatch(void) {
         return (uint64_t)hit;
     }
     if (op == LANG_OP_EVENT_POLL) {
-        uint64_t ev = *slot(LANG_SLOT_EVENT);
+        uint64_t ev;
+        os_pump();
+        if (os_has_input()) ev = os_pop_event();
+        else ev = *slot(LANG_SLOT_EVENT);
         set_result(ev, TY_INT);
         return ev;
     }
@@ -986,6 +1073,15 @@ uint64_t wave_lang_dispatch(void) {
                 int down = (int)((ev >> 40) & 1);
                 if (down) os_hit_xy(x, y);
             }
+            if (kind == OS_EV_KEY) {
+                uint32_t scan = (uint32_t)((ev >> 8) & 0xff);
+                if (scan == 0x01) {
+                    *slot(LANG_SLOT_KEEP_STOP) = 1;
+                    set_result(0, TY_INT);
+                    return 0;
+                }
+                *slot(LANG_SLOT_EVENT) = 1;
+            }
         }
         if (*slot(LANG_SLOT_EVENT)) {
             set_result(1, TY_INT);
@@ -1000,10 +1096,9 @@ uint64_t wave_lang_dispatch(void) {
         return 0;
     }
     if (op == LANG_OP_PLATFORM_PROBE || op == LANG_OP_PLATFORM_ID) {
-        wr32(OS_PLATFORM_ID, OS_PLATFORM_LINUX);
-        wr32(OS_SYSCALL_BASE, 0);
-        set_result(OS_PLATFORM_LINUX, TY_INT);
-        return OS_PLATFORM_LINUX;
+        uint32_t id = os_platform_probe();
+        set_result(id, TY_INT);
+        return id;
     }
     if (op == LANG_OP_PLATFORM_BASE) {
         set_result(rd32(OS_SYSCALL_BASE), TY_INT);
@@ -1017,9 +1112,45 @@ uint64_t wave_lang_dispatch(void) {
     if (op == LANG_OP_BRIDGE_READ) {
         uint32_t flags;
         os_pump();
+        if (!rd32(OS_DISPLAY_READY)) {
+            set_result(0, TY_INT);
+            return 0;
+        }
+        if (rd32(OS_DISPLAY_FB)) {
+            *slot(LANG_SLOT_FB_BASE) = rd32(OS_DISPLAY_FB);
+            *slot(LANG_SLOT_FB_W) = rd32(OS_DISPLAY_WIDTH);
+            *slot(LANG_SLOT_FB_H) = rd32(OS_DISPLAY_HEIGHT);
+        }
         flags = os_compat();
         set_result(flags, TY_INT);
         return flags;
+    }
+    if (op == LANG_OP_BRIDGE_WAIT) {
+        uint64_t start, target, freq;
+        start = os_now_ticks();
+        freq = rd32(OS_TIME_FREQ);
+        if (freq < 60) freq = 1000000000ull;
+        target = start + freq / 60;
+        while (os_now_ticks() < target) os_refresh_time();
+        return 0;
+    }
+    if (op == LANG_OP_BARE_INIT) {
+        os_refresh_time();
+        if (!rd32(OS_INPUT_READY)) {
+            wr32(OS_INPUT_BUFFER, OS_INPUT_QUEUE);
+            wr32(OS_INPUT_HEAD, 0);
+            wr32(OS_INPUT_TAIL, 0);
+            wr32(OS_INPUT_READY, 1);
+        }
+        if (!rd32(OS_DISPLAY_READY)) ensure_fb(64, 64);
+        os_compat();
+        return 0;
+    }
+    if (op == LANG_OP_PLATFORM_HEADER) {
+        uint32_t id = rd32(OS_PLATFORM_ID);
+        if (!id) id = os_platform_probe();
+        set_result(id, TY_INT);
+        return id;
     }
     if (op == LANG_OP_BRIDGE_TICKS) {
         os_refresh_time();
@@ -1076,6 +1207,181 @@ uint64_t wave_lang_dispatch(void) {
     if (op == LANG_OP_OS_PUMP) {
         os_pump();
         return 0;
+    }
+    if (op == LANG_OP_FS_LIST) {
+        DIR *dir;
+        struct dirent *ent;
+        uint64_t arr = make_arr();
+        path_from_arg(0, path, sizeof(path));
+        if (!path[0]) strcpy(path, ".");
+        dir = opendir(path);
+        if (dir) {
+            while ((ent = readdir(dir)) != NULL) {
+                if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+                arr_push(arr, make_str(ent->d_name), TY_STR);
+            }
+            closedir(dir);
+        }
+        set_result(arr, TY_ARR);
+        return arr;
+    }
+    if (op == LANG_OP_FS_CWD) {
+        char cwd[256];
+        uint64_t s;
+        if (!getcwd(cwd, sizeof(cwd))) cwd[0] = 0;
+        s = make_str(cwd);
+        set_result(s, TY_STR);
+        return s;
+    }
+    if (op == LANG_OP_FS_READ) {
+        FILE *f;
+        char *buf;
+        long sz;
+        uint64_t s;
+        path_from_arg(0, path, sizeof(path));
+        f = fopen(path, "rb");
+        if (!f) {
+            s = make_str("");
+            set_result(s, TY_STR);
+            return s;
+        }
+        fseek(f, 0, SEEK_END);
+        sz = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (sz < 0) sz = 0;
+        if (sz > 65535) sz = 65535;
+        buf = (char *)malloc((size_t)sz + 1);
+        if (!buf) {
+            fclose(f);
+            s = make_str("");
+            set_result(s, TY_STR);
+            return s;
+        }
+        if (sz) fread(buf, 1, (size_t)sz, f);
+        buf[sz] = 0;
+        fclose(f);
+        s = make_str_n(buf, (uint64_t)sz);
+        free(buf);
+        set_result(s, TY_STR);
+        return s;
+    }
+    if (op == LANG_OP_FS_WRITE) {
+        FILE *f;
+        char body[65536];
+        path_from_arg(0, path, sizeof(path));
+        body[0] = 0;
+        if (nargs > 1) {
+            if (arg_tag(1) == TY_STR) copy_wave_str(arg_pay(1), body, sizeof(body));
+            else snprintf(body, sizeof(body), "%lld", (long long)arg_int(1));
+        }
+        f = fopen(path, "wb");
+        if (!f) {
+            set_result((uint64_t)-1, TY_INT);
+            return (uint64_t)-1;
+        }
+        fwrite(body, 1, strlen(body), f);
+        fclose(f);
+        set_result(0, TY_INT);
+        return 0;
+    }
+    if (op == LANG_OP_FS_MKDIR) {
+        int rc;
+        path_from_arg(0, path, sizeof(path));
+        rc = mkdir(path, 0755);
+        set_result(rc == 0 ? 0 : (uint64_t)-1, TY_INT);
+        return rc == 0 ? 0 : (uint64_t)-1;
+    }
+    if (op == LANG_OP_FS_REMOVE) {
+        int rc;
+        path_from_arg(0, path, sizeof(path));
+        rc = unlink(path);
+        if (rc != 0) rc = rmdir(path);
+        set_result(rc == 0 ? 0 : (uint64_t)-1, TY_INT);
+        return rc == 0 ? 0 : (uint64_t)-1;
+    }
+    if (op == LANG_OP_FS_CHDIR) {
+        int rc;
+        path_from_arg(0, path, sizeof(path));
+        rc = chdir(path);
+        set_result(rc == 0 ? 0 : (uint64_t)-1, TY_INT);
+        return rc == 0 ? 0 : (uint64_t)-1;
+    }
+    if (op == LANG_OP_FS_COPY) {
+        FILE *in, *out;
+        char dst[256], buf[4096];
+        size_t n;
+        path_from_arg(0, path, sizeof(path));
+        dst[0] = 0;
+        if (nargs > 1) {
+            uint64_t save_pay = arg_pay(0), save_tag = arg_tag(0);
+            *slot(LANG_ARG0) = arg_pay(1);
+            *slot(LANG_ARG0 + 8) = arg_tag(1);
+            path_from_arg(0, dst, sizeof(dst));
+            *slot(LANG_ARG0) = save_pay;
+            *slot(LANG_ARG0 + 8) = save_tag;
+        }
+        in = fopen(path, "rb");
+        out = fopen(dst, "wb");
+        if (!in || !out) {
+            if (in) fclose(in);
+            if (out) fclose(out);
+            set_result((uint64_t)-1, TY_INT);
+            return (uint64_t)-1;
+        }
+        while ((n = fread(buf, 1, sizeof(buf), in)) > 0) fwrite(buf, 1, n, out);
+        fclose(in);
+        fclose(out);
+        set_result(0, TY_INT);
+        return 0;
+    }
+    if (op == LANG_OP_SYS_PID) {
+        uint64_t pid = (uint64_t)getpid();
+        set_result(pid, TY_INT);
+        return pid;
+    }
+    if (op == LANG_OP_SYS_RUN) {
+        char cmd[512];
+        int rc;
+        path_from_arg(0, path, sizeof(path));
+        snprintf(cmd, sizeof(cmd), "./wave %s", path);
+        rc = system(cmd);
+        if (rc == -1) rc = 1;
+        else rc = WEXITSTATUS(rc);
+        set_result((uint64_t)rc, TY_INT);
+        return (uint64_t)rc;
+    }
+    if (op == LANG_OP_SYS_COMPILE) {
+        char dst[256], cmd[768];
+        int rc;
+        path_from_arg(0, path, sizeof(path));
+        dst[0] = 0;
+        if (nargs > 1) {
+            uint64_t save_pay = arg_pay(0), save_tag = arg_tag(0);
+            *slot(LANG_ARG0) = arg_pay(1);
+            *slot(LANG_ARG0 + 8) = arg_tag(1);
+            path_from_arg(0, dst, sizeof(dst));
+            *slot(LANG_ARG0) = save_pay;
+            *slot(LANG_ARG0 + 8) = save_tag;
+        }
+        if (!dst[0]) strcpy(dst, "out/a.wave");
+        snprintf(cmd, sizeof(cmd), "./wave0 %s -o %s", path, dst);
+        rc = system(cmd);
+        if (rc != 0) {
+            snprintf(cmd, sizeof(cmd), "wave0 %s -o %s", path, dst);
+            rc = system(cmd);
+        }
+        if (rc != 0) {
+            snprintf(cmd, sizeof(cmd), "./wave0.exe %s -o %s", path, dst);
+            rc = system(cmd);
+        }
+        if (rc != 0) {
+            snprintf(cmd, sizeof(cmd), "wave0.exe %s -o %s", path, dst);
+            rc = system(cmd);
+        }
+        if (rc == -1) rc = 1;
+        else rc = WEXITSTATUS(rc);
+        set_result((uint64_t)rc, TY_INT);
+        return (uint64_t)rc;
     }
     if (op == LANG_OP_NOP) return 0;
     if (op == LANG_OP_MCALL) {

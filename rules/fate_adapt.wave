@@ -1,0 +1,7 @@
+# Fate observes the bridge, then adapts quality, batch, and Tile.
+
+fn fate_adapt {
+    fate.observe()
+    when tile.ratio() > 800 { tile.compact() }
+    -> fate.quality()
+}

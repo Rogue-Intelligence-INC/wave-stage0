@@ -16,20 +16,20 @@
 
 ## 作用域
 
-顶层名字是全局变量。函数参数和函数内新赋值的名字是局部变量，并遮蔽同名全局变量。
+顶层名字是全局变量，函数可直接读写非参数全局变量。函数参数和函数内新赋值的名字是局部变量，其中函数参数始终遮蔽同名全局变量（含递归调用）。
 
 ## 运算
 
-- 整数 `/` 向零取整
+- 整数 `/` 向零取整；整数 `/`、`%` 运行期检查除零与 `INT64_MIN / -1`，触发时以退出码 `1` 干净退出
 - 任一端是浮点时先提升再运算
-- 字符串 `+` 连接
+- 字符串 `+` 连接；字符串字面量在启动时一次性拷入线性内存静态池，循环求值不消耗堆内存
 - 字符串比较按无符号字节字典序
 - `&&` / `||` 短路
 
 ## 输出
 
 - `out "..."` 原样写出
-- `out expr` 按类型打印并换行
+- `out expr` 按类型打印并换行（支持 `INT64_MIN` 与 `(-1, 0)` 区间负浮点如 `-0.5`）
 - `emit expr` 写出字符串字节，不换行
 - `byte` / `putchar` 写出一个字节
 
@@ -42,6 +42,10 @@
 | `fate.collapsed()` | 是否已 Collapse |
 | `fate.gain()` | 最近收益 |
 | `fate.i()` | 当前信息密度千分比 |
+| `fate.e()` | 当前能量千分比 |
+| `fate.r()` | 当前关系千分比 |
+| `fate.limit()` / `fate.limit(n)` | 读或写资源上限 |
+| `fate.field(i, e, r)` | 写回场并同步 Tile |
 | `fate.ticks()` | 观测次数 |
 
 Fate 状态在线性内存 `0xD8000`。
@@ -130,14 +134,22 @@ GPU 状态在 `0xE0000`。
 
 | 写法 | 含义 |
 |---|---|
-| `platform.probe` | 平台编号，本机为 `1` |
-| `compat.probe` | 设备位：显示 1，输入 2，时间 4 |
-| `bridge.read` | 读取桥接环境 |
+| `platform.probe` | 平台编号。Linux `1`，macOS `2`，其余 `3` |
+| `platform.syscall_base` | 系统调用基数 |
+| `platform.emit_header` | 返回当前平台编号 |
+| `compat.probe` | 设备位：显示 1，输入 2，时间 4，存储 8，网络 16，音频 32 |
+| `bridge.read` | 显示未就绪返回 `0`，否则返回设备位 |
 | `bridge.ticks` | 时间戳 |
 | `bridge.freq` | 频率 |
 | `bridge.width` / `bridge.height` / `bridge.ready` | 显示状态 |
 | `bridge.pixel(x, y, color)` | 写桥接帧缓冲 |
 | `bridge.has_input` / `bridge.read_input` | 输入队列 |
+| `bridge.wait_frame` | 等到约一帧时间 |
+| `bare.full_init` | 确认协议并发布软件显示 |
+| `fate.observe` | 从桥接协议观测显示、输入、像素与帧时间 |
+| `fate.has_display` / `fate.has_input` / `fate.pixels` | 最近一次观测 |
+| `fate.quality` / `fate.batch` | 适应后的画质与批大小 |
+| `fate.e` / `fate.r` / `fate.limit` / `fate.field` | 场、上限与 Tile 同步 |
 
 | 偏移 | 名称 |
 |---|---|
@@ -153,6 +165,29 @@ GPU 状态在 `0xE0000`。
 | `0x200C` | INPUT_READY |
 | `0x3000` | TIME_TICKS |
 | `0x3004` | TIME_FREQ |
+
+## 命令行
+
+| 写法 | 含义 |
+|---|---|
+| `peek32(addr)` | 读 32 位小端 |
+| `poke32(addr, val)` | 写 32 位小端 |
+| `fs.list(path)` | 目录项数组 |
+| `fs.cwd()` | 当前目录 |
+| `fs.read(path)` / `fs.write(path, text)` | 读写文件 |
+| `fs.mkdir` / `fs.remove` / `fs.chdir` / `fs.copy` | 目录与文件操作 |
+| `sys.run(path)` | 运行 Wave 文件 |
+| `sys.compile(src, dst)` | 调用 `wave0` 或 `wave0.exe` 编译 |
+| `sys.pid()` | 当前进程号 |
+| `syscall.mkdir/rmdir/unlink/chdir/getcwd/rename/getdents/stat` | 原始系统调用 |
+| `syscall.getpid/fork/wait/exec/exec2/exec4` | 进程 |
+
+| `fate.e()` / `fate.r()` | 读 Fate 场 |
+| `fate.limit()` / `fate.limit(n)` | 读或写资源上限 |
+| `fate.field(i, e, r)` | 写回场并同步 Tile |
+
+命令行系统：`system/cli.wave`。  
+Val OS：`val/val.wave`。
 
 ## Wave 文件
 
@@ -172,8 +207,8 @@ GPU 状态在 `0xE0000`。
 | 偏移 | 用途 |
 |---|---|
 | `0x0000`–`0x3FFF` | 操作系统桥 |
-| `0x4000` 起 | `buf` |
-| `buf` 之后到 `0xCF000` | Tile 堆 |
+| `0x4000` 起 | `buf` 与静态字符串字面量池 |
+| 池之后到 `0xCF000` | Tile 堆（独立 `--elf` 无装载器时自动回退至 `0xCF000` bump 分配器） |
 | `0xD0000` | 全局变量 |
 | `0xD8000` | Fate |
 | `0xD9000` | Tile |

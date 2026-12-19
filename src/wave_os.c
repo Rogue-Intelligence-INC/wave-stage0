@@ -83,10 +83,17 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         write_share();
         return 0;
     }
-    case WM_KEYDOWN:
-        push_event((uint64_t)OS_EV_KEY | ((uint64_t)wp << 8));
+    case WM_KEYDOWN: {
+        UINT scan = MapVirtualKeyA((UINT)wp, MAPVK_VK_TO_VSC);
+        if (wp == VK_ESCAPE) scan = 0x01;
+        else if (wp == VK_UP) scan = 0x48;
+        else if (wp == VK_DOWN) scan = 0x50;
+        else if (wp == VK_LEFT) scan = 0x4B;
+        else if (wp == VK_RIGHT) scan = 0x4D;
+        push_event((uint64_t)OS_EV_KEY | ((uint64_t)(scan & 0xff) << 8));
         write_share();
         return 0;
+    }
     case WM_CLOSE:
         g_share.stop = 1;
         push_event(OS_EV_CLOSE);

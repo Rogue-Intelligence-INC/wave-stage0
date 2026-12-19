@@ -23,11 +23,17 @@
 #define OS_SYSCALL_BASE    0x3014
 #define OS_COMPAT_FLAGS    0x3018
 #define OS_HELPER_ALIVE    0x301C
+#define OS_REFRESH_FN      0x3020
 
 #define OS_PLATFORM_LINUX  1
 #define OS_COMPAT_DISPLAY  1
 #define OS_COMPAT_INPUT    2
 #define OS_COMPAT_TIME     4
+#define OS_COMPAT_STORAGE  8
+#define OS_COMPAT_NETWORK  16
+#define OS_COMPAT_AUDIO    32
+#define OS_PLATFORM_MACOS  2
+#define OS_PLATFORM_WAVE   3
 
 #define OS_EV_KEY    1
 #define OS_EV_MOUSE  2

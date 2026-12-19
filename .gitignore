@@ -6,6 +6,7 @@
 *.bin
 *.ppm
 wave
+wave0
 out/
 gates/tmp.txt
 .DS_Store

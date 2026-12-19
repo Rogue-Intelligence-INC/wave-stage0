@@ -24,8 +24,15 @@
 #define FATE_SLOT_T0        0x90
 #define FATE_SLOT_OP        0x98
 #define FATE_SLOT_PREV_GAIN 0xA0
+#define FATE_SLOT_DISPLAY   0xA8
+#define FATE_SLOT_INPUT     0xB0
+#define FATE_SLOT_PIXELS    0xB8
+#define FATE_SLOT_QUALITY   0xC0
+#define FATE_SLOT_BATCH     0xC8
+#define FATE_SLOT_FRAME_DT  0xD0
 
-#define FATE_OP_TICK   1
-#define FATE_OP_CHOOSE 2
+#define FATE_OP_TICK    1
+#define FATE_OP_CHOOSE  2
+#define FATE_OP_OBSERVE 3
 
 #endif

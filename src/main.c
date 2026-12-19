@@ -136,18 +136,20 @@ static void expand_file(const char *path, char **dst, size_t *n, size_t *cap) {
 
 int main(int argc, char **argv) {
     const char *in = NULL, *out = NULL;
-    int elf = 0;
+    int fmt = 0;
     int statik = 0;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) out = argv[++i];
-        else if (strcmp(argv[i], "--elf") == 0) elf = 1;
-        else if (strcmp(argv[i], "--wave") == 0) elf = 0;
+        else if (strcmp(argv[i], "--elf") == 0) fmt = 1;
+        else if (strcmp(argv[i], "--pe") == 0) fmt = 2;
+        else if (strcmp(argv[i], "--macho") == 0) fmt = 3;
+        else if (strcmp(argv[i], "--wave") == 0) fmt = 0;
         else if (strcmp(argv[i], "--static") == 0) statik = 1;
         else if (strcmp(argv[i], "--dynamic") == 0) statik = 0;
         else if (argv[i][0] != '-') in = argv[i];
         else die("unknown arg %s", argv[i]);
     }
-    if (!in || !out) die("usage: wave0 program.wave -o out.wave [--static|--dynamic] [--elf]");
+    if (!in || !out) die("usage: wave0 program.wave -o out.wave [--static|--dynamic] [--elf|--pe|--macho]");
 
     char *src = xmalloc(WAVE_MAX_SRC);
     size_t n = 0, cap = WAVE_MAX_SRC;
@@ -160,7 +162,7 @@ int main(int argc, char **argv) {
     Image img;
     if (statik) derive_x86_64_static(root, P->field, &img);
     else derive_x86_64(root, P->field, &img);
-    int rc = elf ? emit_elf(out, &img) : emit_wave(out, &img);
+    int rc = fmt == 1 ? emit_elf(out, &img) : fmt == 2 ? emit_pe(out, &img) : fmt == 3 ? emit_macho(out, &img) : emit_wave(out, &img);
     if (rc != 0) die("cannot write %s", out);
     return 0;
 }

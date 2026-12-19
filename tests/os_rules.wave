@@ -1,0 +1,5 @@
+use rules/bridge
+use rules/fate_adapt
+bare.full_init
+out bridge_read_env()
+when fate_adapt() > 0 { out "adapt\n" }

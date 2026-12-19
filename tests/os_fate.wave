@@ -1,0 +1,5 @@
+bare.full_init
+fate.observe()
+out fate.has_display()
+out fate.has_input()
+when fate.pixels() > 0 { out "pixels\n" }

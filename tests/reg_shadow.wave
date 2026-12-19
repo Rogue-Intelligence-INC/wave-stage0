@@ -1,0 +1,18 @@
+x = 100
+fn f x {
+    x = x + 1
+    -> x
+}
+fn rec x {
+    when x <= 0 { -> 0 }
+    -> x + rec(x - 1)
+}
+fn bump {
+    x = x + 5
+}
+out f(10)
+out x
+out rec(5)
+out x
+bump()
+out x

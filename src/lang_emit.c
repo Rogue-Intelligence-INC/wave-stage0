@@ -118,7 +118,21 @@ static int lang_op(const char *sys) {
     if (strcmp(sys, "bridge.has_input") == 0) return LANG_OP_BRIDGE_HAS;
     if (strcmp(sys, "bridge.read_input") == 0) return LANG_OP_BRIDGE_INPUT;
     if (strcmp(sys, "bridge.freq") == 0) return LANG_OP_BRIDGE_FREQ;
+    if (strcmp(sys, "bridge.wait_frame") == 0) return LANG_OP_BRIDGE_WAIT;
+    if (strcmp(sys, "bare.full_init") == 0 || strcmp(sys, "bare.init") == 0) return LANG_OP_BARE_INIT;
+    if (strcmp(sys, "platform.emit_header") == 0) return LANG_OP_PLATFORM_HEADER;
     if (strcmp(sys, "os.pump") == 0) return LANG_OP_OS_PUMP;
+    if (strcmp(sys, "fs.list") == 0) return LANG_OP_FS_LIST;
+    if (strcmp(sys, "fs.cwd") == 0) return LANG_OP_FS_CWD;
+    if (strcmp(sys, "fs.read") == 0) return LANG_OP_FS_READ;
+    if (strcmp(sys, "fs.write") == 0) return LANG_OP_FS_WRITE;
+    if (strcmp(sys, "fs.mkdir") == 0) return LANG_OP_FS_MKDIR;
+    if (strcmp(sys, "fs.remove") == 0) return LANG_OP_FS_REMOVE;
+    if (strcmp(sys, "fs.chdir") == 0) return LANG_OP_FS_CHDIR;
+    if (strcmp(sys, "fs.copy") == 0) return LANG_OP_FS_COPY;
+    if (strcmp(sys, "sys.run") == 0) return LANG_OP_SYS_RUN;
+    if (strcmp(sys, "sys.pid") == 0) return LANG_OP_SYS_PID;
+    if (strcmp(sys, "sys.compile") == 0) return LANG_OP_SYS_COMPILE;
     return 0;
 }
 
@@ -127,7 +141,9 @@ static int is_dyn_only(int op) {
            op == LANG_OP_DB_DEL || op == LANG_OP_DB_COUNT || op == LANG_OP_DB_ALL ||
            op == LANG_OP_DB_CLEAR || op == LANG_OP_WIN_CREATE || op == LANG_OP_BTN ||
            op == LANG_OP_INPUT || op == LANG_OP_MCALL || op == LANG_OP_DRAW_TEXT ||
-           op == LANG_OP_DRAW_ATEXT || op == LANG_OP_WIN_TITLE;
+           op == LANG_OP_DRAW_ATEXT || op == LANG_OP_WIN_TITLE ||
+           op == LANG_OP_FS_LIST || op == LANG_OP_FS_CWD || op == LANG_OP_FS_READ ||
+           op == LANG_OP_FS_WRITE;
 }
 
 void emit_lang_boot(Ctx *C) {

@@ -16,6 +16,21 @@
 
 static uint8_t *g_mem;
 
+static uint32_t rd32(int off) {
+    return *(uint32_t *)(g_mem + off);
+}
+
+static void wr32(int off, uint32_t v) {
+    *(uint32_t *)(g_mem + off) = v;
+}
+
+static void os_refresh_time(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    wr32(OS_TIME_TICKS, (uint32_t)((uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec));
+    if (rd32(OS_TIME_FREQ) == 0) wr32(OS_TIME_FREQ, 1000000000u);
+}
+
 static void die_load(const char *msg) {
     fprintf(stderr, "%s\n", msg);
     exit(1);
@@ -166,6 +181,47 @@ uint64_t wave_fate_dispatch(void) {
 
     if (limit == 0) limit = 100;
 
+    if (op == FATE_OP_OBSERVE) {
+        uint32_t display;
+        uint32_t input;
+        uint32_t w;
+        uint32_t h;
+        os_refresh_time();
+        display = rd32(OS_DISPLAY_READY);
+        input = rd32(OS_INPUT_READY);
+        w = rd32(OS_DISPLAY_WIDTH);
+        h = rd32(OS_DISPLAY_HEIGHT);
+        uint64_t pixels = (uint64_t)w * (uint64_t)h;
+        uint64_t quality = *fate_slot(FATE_SLOT_QUALITY);
+        uint64_t batch = *fate_slot(FATE_SLOT_BATCH);
+        uint64_t frame_dt = *fate_slot(FATE_SLOT_DT);
+        if (!quality) quality = 1000;
+        if (!batch) batch = 1;
+        *fate_slot(FATE_SLOT_DISPLAY) = display;
+        *fate_slot(FATE_SLOT_INPUT) = input;
+        *fate_slot(FATE_SLOT_PIXELS) = pixels;
+        *fate_slot(FATE_SLOT_FRAME_DT) = frame_dt;
+        if (pixels) {
+            i = pixels * 1000 / 4000000;
+            if (i > 1000) i = 1000;
+        }
+        if (input) r = r < 500 ? 500 : r;
+        if (frame_dt) {
+            uint32_t freq = rd32(OS_TIME_FREQ);
+            uint64_t target = freq ? freq / 60 : 1;
+            if (frame_dt > target && batch < 64) batch *= 2;
+            if (frame_dt * 2 < target && batch > 1) batch /= 2;
+            if (frame_dt > target) quality = quality > 100 ? quality - 50 : 50;
+            else if (quality < 1000) quality += 20;
+        }
+        *fate_slot(FATE_SLOT_I) = i;
+        *fate_slot(FATE_SLOT_E) = e;
+        *fate_slot(FATE_SLOT_R) = r;
+        *fate_slot(FATE_SLOT_QUALITY) = quality;
+        *fate_slot(FATE_SLOT_BATCH) = batch;
+        return pixels;
+    }
+
     if (op == FATE_OP_CHOOSE) {
         if (!on || collapsed) return path;
         if (ticks < 4) path = ticks & 1;
@@ -306,7 +362,7 @@ static int read_rsp(GpuRspHdr *rsp, int64_t *c, uint32_t n, int need_vec) {
 }
 
 static int run_helper(void) {
-    int rc = system("./wave_gpu.exe out/gpu_job.bin out/gpu_rsp.bin");
+    int rc = system("./wave_gpu.exe out/gpu_job.bin out/gpu_rsp.bin </dev/null");
     return rc == 0 ? 0 : -1;
 }
 
@@ -410,23 +466,22 @@ void wave_gpu_dispatch(void) {
     free(tmp_c);
 }
 
-static void wr32(int off, uint32_t v) {
-    *(uint32_t *)(g_mem + off) = v;
+void wave_os_refresh(void) {
+    os_refresh_time();
 }
 
 static void os_boot(void) {
-    struct timespec ts;
     memset(g_mem, 0, WAVE_OS_RESERVE);
     wr32(OS_INPUT_BUFFER, OS_INPUT_QUEUE);
     wr32(OS_INPUT_HEAD, 0);
     wr32(OS_INPUT_TAIL, 0);
     wr32(OS_INPUT_READY, 1);
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    wr32(OS_TIME_TICKS, (uint32_t)((uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec));
+    os_refresh_time();
     wr32(OS_TIME_FREQ, 1000000000u);
     wr32(OS_PLATFORM_ID, OS_PLATFORM_LINUX);
     wr32(OS_SYSCALL_BASE, 0);
-    wr32(OS_COMPAT_FLAGS, OS_COMPAT_INPUT | OS_COMPAT_TIME);
+    wr32(OS_COMPAT_FLAGS, OS_COMPAT_INPUT | OS_COMPAT_TIME | OS_COMPAT_STORAGE);
+    *(uint64_t *)(g_mem + OS_REFRESH_FN) = (uint64_t)(uintptr_t)wave_os_refresh;
 }
 
 extern uint64_t wave_lang_dispatch(void);

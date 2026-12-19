@@ -1,0 +1,7 @@
+use val/fs
+vfs_mkdir("out/val_fs_dir")
+vfs_cp("gates/hello.wave", "out/val_fs_dir/hello.wave")
+vfs_list("out/val_fs_dir")
+vfs_rm("out/val_fs_dir/hello.wave")
+vfs_rm("out/val_fs_dir")
+out "ok\n"

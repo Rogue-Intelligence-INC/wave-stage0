@@ -1,0 +1,17 @@
+# Val-OS. Wave expresses the system. The loader only fills the bridge.
+
+use val/fs
+use val/proc
+use val/gpu
+use val/boot
+use val/kernel
+use val/user
+use val/shell
+
+when argc() > 1 {
+    val_boot_quiet()
+    val_shell_args()
+} otherwise {
+    val_boot()
+    when val_login() == 0 { val_shell() }
+}

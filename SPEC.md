@@ -1,7 +1,7 @@
 # Wave 规则算子与 Stage 0 架构规格
 
 冻结日期：2026-12-20  
-范围：Wave 语言与操作系统桥。不改 `Wave`、`wave-c`、`wave-bin`、`wave-asm`、`wave-rebuild`、Val OS。
+范围：Wave 语言、操作系统桥，以及用 Wave 写的 Val OS。不改原来的 `Wave`、`wave-c`、`wave-bin`、`wave-asm`、`wave-rebuild`、Val OS 仓库。
 
 本文件是 Stage 0 的唯一语义与门禁依据。实现必须能被本文件判定对错。
 
@@ -73,6 +73,8 @@ putchar(expr)
 buf name size
 poke(addr, val)
 peek(addr)
+peek32(addr)
+poke32(addr, val)
 when cond { ... }
 when cond { ... } otherwise { ... }
 loop { ... }
@@ -90,6 +92,11 @@ fate.path()
 fate.collapsed()
 fate.gain()
 fate.i()
+fate.e()
+fate.r()
+fate.limit()
+fate.limit(n)
+fate.field(i, e, r)
 fate.ticks()
 tile.alloc(size)
 tile.free(addr, size)
@@ -103,6 +110,31 @@ syscall.write(fd, addr, len)
 syscall.read(fd, addr, len)
 syscall.open(path, flags, mode)
 syscall.close(fd)
+syscall.mkdir(path, mode)
+syscall.rmdir(path)
+syscall.unlink(path)
+syscall.chdir(path)
+syscall.getcwd(addr, len)
+syscall.rename(old, new)
+syscall.getdents(fd, addr, len)
+syscall.stat(path, addr)
+syscall.getpid()
+syscall.fork()
+syscall.wait(pid)
+syscall.exec(path)
+syscall.exec2(path, arg)
+syscall.exec4(path, a, b, c)
+fs.list(path)
+fs.cwd()
+fs.read(path)
+fs.write(path, text)
+fs.mkdir(path)
+fs.remove(path)
+fs.chdir(path)
+fs.copy(src, dst)
+sys.run(path)
+sys.compile(src, dst)
+sys.pid()
 argc()
 arglen(i)
 argbyte(i, j)
@@ -122,6 +154,8 @@ gpu.used()
 gpu.c0()
 gpu.c1()
 gpu.clast()
+peek32(addr)
+poke32(addr, val)
 peek64(addr)
 poke64(addr, val)
 use rules/db
@@ -154,6 +188,9 @@ compat.probe
 bridge.read
 bridge.ticks
 bridge.pixel x y color
+bridge.wait_frame
+bare.full_init
+fate.observe
 ```
 
 赋值目标可以是名字、下标或字段，并且可以嵌套。  
@@ -165,7 +202,8 @@ bridge.pixel x y color
 `buf name size` 在线性内存中划出 `size` 字节，名字绑定到该区域起点偏移。  
 线性内存 `0x0000`–`0x3FFF` 留给操作系统桥。`buf` 从 `0x4000` 起分配。  
 `name[index]` 按字节访问该区域。  
-`peek` / `poke` 的地址是线性内存偏移。  
+`peek` / `poke` 的地址是线性内存偏移。`peek` 读 1 字节，`peek32` 读 32 位小端，`peek64` 读 64 位。  
+读写 `0x0000`–`0x3FFF` 时，装载器先刷新桥接协议。
 `syscall.read/write` 的 `addr` 也是线性内存偏移。
 
 ### 2.2 表达式优先级
@@ -214,7 +252,7 @@ bridge.pixel x y color
 
 `blackhole`、`MeshBrain`、`MultiNova`、`BaseForce`、`TileQuattro`。
 
-Val OS 与裸机 VBE 不在本仓库实现。本机通过装载器注入桥接协议。语言层的 `draw` 写入内存帧缓冲，`draw.save` 写出 PPM。`window.show` 在助手可用时打开窗口。
+本仓库用 Wave 实现 Val OS 命令行系统。启动走 Fate 引导：读 `out/val_fate.mem`，探测平台、桥接、Tile 与 GPU，再进入内核。命令模式静默引导。GUI 与裸机 VBE 暂不作为本阶段目标。本机通过装载器注入桥接协议。Val 入口是 `val/val.wave`。
 
 ---
 
@@ -442,6 +480,33 @@ syscall.open(path, flags, mode)
 syscall.close(fd)
   ⇒ effect close [fd']
 
+syscall.mkdir(path, mode)
+  ⇒ effect mkdir [path', mode']
+
+syscall.rename(old, new)
+  ⇒ effect rename [old', new']
+
+peek32(a)
+  ⇒ load32 (ref mem a')
+
+poke32(a, v)
+  ⇒ store32 (ref mem a') v'
+
+fs.list(path)
+  ⇒ effect fs.list [path']
+
+sys.run(path)
+  ⇒ effect sys.run [path']
+
+syscall.fork()
+  ⇒ effect fork []
+
+syscall.wait(pid)
+  ⇒ effect wait [pid']
+
+syscall.exec2(path, arg)
+  ⇒ effect exec2 [path', arg']
+
 argc()
   ⇒ link argc []
 
@@ -472,6 +537,12 @@ limit N
 
 fate.on() / fate.path() / fate.collapsed() / fate.gain() / fate.i() / fate.ticks()
   ⇒ 读取 Fate 状态
+
+fate.observe() / fate.has_display() / fate.has_input() / fate.pixels() / fate.quality() / fate.batch()
+  ⇒ Fate 读取桥接协议：显示就绪、输入就绪、像素数、画质与批大小
+
+fate.e() / fate.r() / fate.limit() / fate.limit(n) / fate.field(i, e, r)
+  ⇒ 读取或写回 Fate 场、资源上限，并同步 Tile 选池
 ```
 
 动态版本默认 `fate on`。每个循环插入测量。无嵌套循环的循环再生成两条等价路径：紧凑路径与 16 字节对齐路径。Fate 先交替测量，再按更短耗时选路；GPU 已使用或 `i > 0.7` 时偏向对齐路径。任务侧用循环耗时更新收益，硬件侧用 GPU 使用更新场。收益增量小于 `0.05`，或使用率超过 `limit`，则 Collapse：固化当前路径并关闭 Fate。
@@ -516,10 +587,10 @@ data -> transform -> output
 draw.rect / draw.circle / draw.line / draw.text / draw.render / draw.save / draw.get
 window.create / component.button / gui.render_all
 keep
-  ⇒ 对应语言效果。帧缓冲由 Tile 分配。无窗口助手时 keep 在空事件队列后返回。窗口助手运行时 keep 维持到关闭或 keep.stop。
+  ⇒ 对应语言效果。绘图读写桥接帧缓冲。`keep` 与 `event.poll` 消费桥接输入队列。无窗口助手时 keep 在空事件队列后返回。窗口助手运行时 keep 维持到关闭、Esc 或 keep.stop。
 
-platform.probe / compat.probe / bridge.read
-  ⇒ 操作系统效果。装载器填写桥接协议。
+platform.probe / compat.probe / bridge.read / bare.full_init
+  ⇒ 操作系统效果。装载器填写桥接协议。显示未就绪时 `bridge.read` 返回 `0`。
 
 blackhole / MeshBrain / MultiNova / BaseForce / TileQuattro
   ⇒ 编译失败
@@ -546,20 +617,27 @@ blackhole / MeshBrain / MultiNova / BaseForce / TileQuattro
 
 ```
 platform.probe
-  ⇒ 返回平台编号。本机 Linux 装载器为 1
+  ⇒ 用非破坏性 getpid 探测。Linux 为 1，syscall 基数 0。macOS 为 2，基数 0x2000000。否则为 3。
 
 compat.probe
-  ⇒ 设备位：显示 1，输入 2，时间 4
+  ⇒ 设备位：显示 1，输入 2，时间 4，存储 8，网络 16，音频 32。本机托管环境报告已探测到的位。
 
 bridge.read
-  ⇒ 读取桥接环境，返回同一设备位
+  ⇒ 显示未就绪返回 0。就绪后同步帧缓冲并返回设备位。
 
 bridge.ticks / bridge.freq / bridge.width / bridge.height / bridge.ready
 bridge.pixel(x, y, color)
 bridge.has_input / bridge.read_input
+bridge.wait_frame
+bare.full_init
+platform.emit_header
 ```
 
-`window.show` 把语言帧缓冲发布到桥接协议。若 `wave_os.exe` 可用，装载侧打开窗口并把鼠标、按键、关闭事件写入输入队列。没有窗口助手时，显示仍可在内存帧缓冲上就绪，`keep` 不挂起。
+绘图与 `bridge.pixel` 都写桥接帧缓冲。默认软件显示为 64×64。  
+`bare.full_init` 确认输入与时间，并在显示未发布时建立软件帧缓冲。托管环境不编程 VBE。  
+`window.show` 把帧缓冲发布到桥接协议。若 `wave_os.exe` 可用，装载侧打开窗口并把鼠标、按键扫描码、关闭事件写入输入队列。没有窗口助手时，显示仍可在内存帧缓冲上就绪，`keep` 不挂起。  
+规则入口：`rules/bridge.wave`、`rules/bare_init.wave`、`rules/fate_adapt.wave`。  
+`--elf`、`--pe`、`--macho` 只留给格式导出，默认产物仍是 Wave 文件。
 
 #### GPU
 
@@ -626,7 +704,7 @@ Stage 0 必须有一条场敏感等价路径：
 装载器把 `0x10` 之后的字节放到 `0x401000`，并映射线性内存 `0x600000`，长度 1 MiB。  
 无时间戳，无随机填充。同一输入两次编译字节相同。
 
-`--elf` 只留给调试，不是 Wave 产物。
+`--elf` 可作为独立 Linux x86-64 可执行文件导出（无 `./wave` 装载器时动态分配自动回退至线性内存 bump 分配器）；`--pe`、`--macho` 目前为实验性格式导出，不是 Wave 产物。
 
 ---
 
@@ -677,10 +755,36 @@ Stage 0 必须有一条场敏感等价路径：
 | draw | 矩形、圆、线写入帧缓冲后读回颜色 |
 | gui | `window.create` 与按钮渲染 |
 | keep | `event.post` 后 `keep` 跑完处理并打印 `hit` / `done` |
-| os | `platform.probe` 得 `1`，`compat.probe` 与 `bridge.read` 得 `6`，时间就绪 |
+| os | `bare.full_init` 后 `platform.probe` 得 `1`，`compat.probe` 与 `bridge.read` 得 `15`，时间就绪 |
 | bridge | 绘图后显示就绪，宽高为 `64` |
 | osmem | `buf` 起点不低于 `16384`，低地址 `poke`/`peek` 仍可用 |
+| osbare | `use rules/bare_init` 后显示就绪，宽为 `64` |
+| osfate | Fate 观测到显示、输入与像素 |
+| osrules | `bridge_read_env` 得 `15`，`fate_adapt` 后打印 `adapt` |
+| clipeek | `peek32` 读到宽 `64`，时间戳会前进 |
+| clifs | 目录写入、读取、复制、列出后清理 |
+| cli | `system/cli.wave echo hello` 打印 `hello` |
+| cliuname | `uname` 打印 `Wave CLI x86_64` |
+| clihelp | `help` 列出命令 |
+| clirun | `sys.run` 运行 hello 并返回 `0` |
+| val | `val/val.wave uname` 打印 `Val-OS Wave x86_64` |
+| valecho | `echo hello` 打印 `hello` |
+| valls | `ls val` 列出 Val 源文件 |
+| valrun | Val 编译并运行 hello，返回 `0` |
+| valfs | Wave 文件系统列出并清理 `hello.wave` |
+| valboot | 首次 Fate 引导返回 `1` |
+| valfast | 记忆有效时快速引导返回 `2` |
+| valgpu | Val GPU 探测后 `gpu.used()` 为 `1` |
+| valadapt | `mode` 把 Fate 上限改成 `65` 与 `80`，观察后画质大于 `0` |
+| shadow | 函数参数（含递归）遮蔽同名全局变量，非参数全局仍可读写 |
+| strloop | 10 万次循环求值字符串字面量，堆分配为 `0`（静态池零泄漏） |
+| negfloat | `-0.5`、`-0.125`、`-3.75`、`-0.0` 正确保留负号并格式化输出 |
+| intmin | `INT64_MIN`（`-9223372036854775808`）正确打印 |
+| topret | 顶层 `-> 0` 干净结束主程序且不执行后续语句 |
+| divzero | 整数除/模 0 以退出码 `1` 干净退出（不触发 SIGFPE） |
+| intmindiv | `INT64_MIN / -1` 以退出码 `1` 干净退出（不触发 SIGFPE） |
+| elfdyn | `--dynamic --elf` 产物不经 `./wave` 装载器独立运行并正确打印数组与对象 |
 
-动态版本跑上表全部门禁。静态版本跑整数门禁：hello、assign、prec、when、loop、fn、fact、peek、buf、outnum、file、logic、emit、putch、nest、gpu、gbuf、tile、pipe、draw、os、field、fate、det、wave。静态版本编译 `dtype.wave` 必须失败。同一 `hello.wave` 的静态产物与动态产物字节必须不同。`db` 与 `gui` 需要动态值，静态版本拒绝。
+动态版本跑上表全部门禁。静态版本跑整数门禁：hello、assign、prec、when、loop、fn、fact、peek、buf、outnum、file、logic、emit、putch、nest、gpu、gbuf、tile、pipe、draw、os、shadow、intmin、topret、divzero、intmindiv、field、fate、det、wave。静态版本编译 `dtype.wave` 必须失败。同一 `hello.wave` 的静态产物与动态产物字节必须不同。`db` 与 `gui` 需要动态值，静态版本拒绝。
 
-运行结果以程序 stdout 与退出码为准。
+运行结果以程序 stdout 与退出码（正常门禁 `rc == 0`，除零/溢出保护门禁 `rc == 1`）为准。

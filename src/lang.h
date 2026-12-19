@@ -82,5 +82,19 @@
 #define LANG_OP_BRIDGE_INPUT   81
 #define LANG_OP_BRIDGE_FREQ    82
 #define LANG_OP_OS_PUMP        83
+#define LANG_OP_BRIDGE_WAIT    84
+#define LANG_OP_BARE_INIT      85
+#define LANG_OP_PLATFORM_HEADER 86
+#define LANG_OP_FS_LIST        90
+#define LANG_OP_FS_CWD         91
+#define LANG_OP_FS_READ        92
+#define LANG_OP_FS_WRITE       93
+#define LANG_OP_FS_MKDIR       94
+#define LANG_OP_FS_REMOVE      95
+#define LANG_OP_FS_CHDIR       96
+#define LANG_OP_FS_COPY        97
+#define LANG_OP_SYS_RUN        98
+#define LANG_OP_SYS_PID        99
+#define LANG_OP_SYS_COMPILE    100
 
 #endif

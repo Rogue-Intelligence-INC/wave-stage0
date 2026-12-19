@@ -1,0 +1,5 @@
+out "ok
+"
+-> 0
+out "bad
+"

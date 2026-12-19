@@ -1,0 +1,25 @@
+# Val processes. fork, exec, and wait are Wave syscalls.
+
+fn vps_pid {
+    -> syscall.getpid()
+}
+
+fn vps_run path {
+    pid = syscall.fork()
+    when pid < 0 { -> 1 }
+    when pid == 0 {
+        syscall.exec2("./wave", path)
+        syscall.exit(127)
+    }
+    -> syscall.wait(pid)
+}
+
+fn vps_compile src dst {
+    pid = syscall.fork()
+    when pid < 0 { -> 1 }
+    when pid == 0 {
+        syscall.exec4("./wave0", src, "-o", dst)
+        syscall.exit(127)
+    }
+    -> syscall.wait(pid)
+}

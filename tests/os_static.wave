@@ -1,2 +1,3 @@
+bare.full_init
 out platform.probe()
 out compat.probe()

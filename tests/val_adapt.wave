@@ -1,0 +1,9 @@
+use val/gpu
+use val/boot
+use val/kernel
+val_boot_quiet()
+val_set_mode(1)
+out fate.limit()
+val_set_mode(3)
+out fate.limit()
+out fate.quality() > 0

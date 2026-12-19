@@ -24,7 +24,9 @@ byte(expr)
 putchar(expr)
 buf name size
 poke(addr, val)
+poke32(addr, val)
 peek(addr)
+peek32(addr)
 when cond { ... }
 when cond { ... } otherwise { ... }
 loop { ... }
@@ -61,6 +63,20 @@ compat.probe
 bridge.read
 bridge.ticks
 bridge.pixel x y color
+bridge.wait_frame
+bare.full_init
+fate.observe
+fate.e()
+fate.r()
+fate.limit()
+fate.limit(n)
+fate.field(i, e, r)
+fs.list(path)
+fs.cwd()
+sys.run(path)
+syscall.fork()
+syscall.wait(pid)
+syscall.exec2(path, arg)
 gpu on
 gpu off
 gpu.rule orbital entropy op add size 256
@@ -92,7 +108,7 @@ button btn_ok "OK" 2 2 12 8 0x2ECC71
 
 ## 返回与管道
 
-语句开头：
+语句开头（函数内返回值；顶层使用时干净结束主程序并退出 `0`）：
 
 ```wave
 -> n + 1

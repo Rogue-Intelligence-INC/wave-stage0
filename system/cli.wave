@@ -1,0 +1,351 @@
+# Wave CLI system. No GUI.
+
+buf line 256
+buf arg 256
+buf arg2 256
+line_n = 0
+stopped = 0
+
+fn cmd_is name {
+    n = len(name)
+    when line_n < n { -> 0 }
+    i = 0
+    loop {
+        when i >= n {
+            when line_n == n { -> 1 }
+            -> line[n] == 32
+        }
+        when line[i] != name[i] { -> 0 }
+        i = i + 1
+    }
+    -> 0
+}
+
+fn skip_word start {
+    i = start
+    loop {
+        when i >= line_n { -> i }
+        when line[i] == 32 { -> i }
+        i = i + 1
+    }
+    -> i
+}
+
+fn skip_space start {
+    i = start
+    loop {
+        when i >= line_n { -> i }
+        when line[i] != 32 { -> i }
+        i = i + 1
+    }
+    -> i
+}
+
+fn copy_from start dst {
+    i = skip_space(start)
+    j = 0
+    loop {
+        when i >= line_n { break }
+        when line[i] == 32 { break }
+        dst[j] = line[i]
+        i = i + 1
+        j = j + 1
+    }
+    dst[j] = 0
+    -> j
+}
+
+fn first_arg {
+    -> skip_space(skip_word(0))
+}
+
+fn second_arg {
+    -> skip_space(skip_word(first_arg()))
+}
+
+fn out_bytes b n {
+    i = 0
+    loop {
+        when i >= n { break }
+        putchar(b[i])
+        i = i + 1
+    }
+    putchar(10)
+}
+
+fn load_argv_line {
+    i = 1
+    n = 0
+    loop {
+        when i >= argc() { break }
+        when n > 0 {
+            line[n] = 32
+            n = n + 1
+        }
+        j = 0
+        L = arglen(i)
+        loop {
+            when j >= L { break }
+            line[n] = argbyte(i, j)
+            n = n + 1
+            j = j + 1
+        }
+        i = i + 1
+    }
+    line[n] = 0
+    line_n = n
+}
+
+fn read_line {
+    n = 0
+    loop {
+        c = getchar()
+        when c < 0 {
+            line[n] = 0
+            line_n = n
+            -> 0
+        }
+        when c == 10 {
+            line[n] = 0
+            line_n = n
+            -> 1
+        }
+        when c != 13 {
+            when n < 250 {
+                line[n] = c
+                n = n + 1
+            }
+        }
+    }
+    -> 0
+}
+
+fn do_help {
+    out "help ls cd pwd cat mkdir rm cp mv echo\n"
+    out "uname free fate probe time pid run compile clear exit\n"
+}
+
+fn do_ls {
+    p = first_arg()
+    when p >= line_n {
+        names = fs.list(".")
+    } otherwise {
+        copy_from(p, arg)
+        names = fs.list(arg)
+    }
+    i = 0
+    loop {
+        when i >= len(names) { break }
+        out names[i]
+        i = i + 1
+    }
+}
+
+fn do_cd {
+    when first_arg() >= line_n {
+        out "cd needs a path\n"
+        -> 0
+    }
+    copy_from(first_arg(), arg)
+    when fs.chdir(arg) != 0 { out "cd failed\n" }
+}
+
+fn do_cat {
+    when first_arg() >= line_n {
+        out "cat needs a file\n"
+        -> 0
+    }
+    copy_from(first_arg(), arg)
+    emit fs.read(arg)
+}
+
+fn do_mkdir {
+    when first_arg() >= line_n {
+        out "mkdir needs a path\n"
+        -> 0
+    }
+    copy_from(first_arg(), arg)
+    when fs.mkdir(arg) != 0 { out "mkdir failed\n" }
+}
+
+fn do_rm {
+    when first_arg() >= line_n {
+        out "rm needs a path\n"
+        -> 0
+    }
+    copy_from(first_arg(), arg)
+    when fs.remove(arg) != 0 { out "rm failed\n" }
+}
+
+fn do_cp {
+    when second_arg() >= line_n {
+        out "cp needs two paths\n"
+        -> 0
+    }
+    copy_from(first_arg(), arg)
+    copy_from(second_arg(), arg2)
+    when fs.copy(arg, arg2) != 0 { out "cp failed\n" }
+}
+
+fn do_mv {
+    when second_arg() >= line_n {
+        out "mv needs two paths\n"
+        -> 0
+    }
+    copy_from(first_arg(), arg)
+    copy_from(second_arg(), arg2)
+    when syscall.rename(arg, arg2) < 0 { out "mv failed\n" }
+}
+
+fn do_echo {
+    p = first_arg()
+    out_bytes(line + p, line_n - p)
+}
+
+fn do_uname {
+    out "Wave CLI x86_64\n"
+}
+
+fn do_free {
+    out tile.used()
+    out tile.size()
+    out tile.ratio()
+}
+
+fn do_fate {
+    out fate.on()
+    out fate.ticks()
+    out fate.i()
+}
+
+fn do_probe {
+    out platform.probe()
+    out compat.probe()
+    out bridge.ticks()
+}
+
+fn do_time {
+    out peek32(12288)
+    out peek32(12292)
+}
+
+fn do_run {
+    when first_arg() >= line_n {
+        out "run needs a wave file\n"
+        -> 0
+    }
+    copy_from(first_arg(), arg)
+    out sys.run(arg)
+}
+
+fn do_compile {
+    when second_arg() >= line_n {
+        out "compile needs source and output\n"
+        -> 0
+    }
+    copy_from(first_arg(), arg)
+    copy_from(second_arg(), arg2)
+    out sys.compile(arg, arg2)
+}
+
+fn dispatch {
+    when line_n == 0 { -> 0 }
+    when cmd_is("help") {
+        do_help()
+        -> 0
+    }
+    when cmd_is("ls") {
+        do_ls()
+        -> 0
+    }
+    when cmd_is("cd") {
+        do_cd()
+        -> 0
+    }
+    when cmd_is("pwd") {
+        out fs.cwd()
+        -> 0
+    }
+    when cmd_is("cat") {
+        do_cat()
+        -> 0
+    }
+    when cmd_is("mkdir") {
+        do_mkdir()
+        -> 0
+    }
+    when cmd_is("rm") {
+        do_rm()
+        -> 0
+    }
+    when cmd_is("cp") {
+        do_cp()
+        -> 0
+    }
+    when cmd_is("mv") {
+        do_mv()
+        -> 0
+    }
+    when cmd_is("echo") {
+        do_echo()
+        -> 0
+    }
+    when cmd_is("uname") {
+        do_uname()
+        -> 0
+    }
+    when cmd_is("free") {
+        do_free()
+        -> 0
+    }
+    when cmd_is("fate") {
+        do_fate()
+        -> 0
+    }
+    when cmd_is("probe") {
+        do_probe()
+        -> 0
+    }
+    when cmd_is("time") {
+        do_time()
+        -> 0
+    }
+    when cmd_is("pid") {
+        out sys.pid()
+        -> 0
+    }
+    when cmd_is("run") {
+        do_run()
+        -> 0
+    }
+    when cmd_is("compile") {
+        do_compile()
+        -> 0
+    }
+    when cmd_is("clear") {
+        emit "\x1b[2J\x1b[H"
+        -> 0
+    }
+    when cmd_is("exit") {
+        stopped = 1
+        -> 0
+    }
+    out "unknown command\n"
+}
+
+platform.probe()
+compat.probe()
+
+when argc() > 1 {
+    load_argv_line()
+    dispatch()
+} otherwise {
+    out "Wave CLI\n"
+    loop {
+        emit "wave$ "
+        alive = read_line()
+        dispatch()
+        when stopped { break }
+        when alive == 0 { break }
+    }
+}

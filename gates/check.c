@@ -206,7 +206,27 @@ static int expect_wave_mode(const char *name, const char *src, const char *expec
         return 0;
     }
     snprintf(detail, sizeof(detail), "rc=%lu got=%s", (unsigned long)rc, got);
-    report(n == (int)strlen(expect) && memcmp(got, expect, (size_t)n) == 0, label, detail);
+    report(rc == 0 && n == (int)strlen(expect) && memcmp(got, expect, (size_t)n) == 0, label, detail);
+    return 1;
+}
+
+static int expect_wave_fail_mode(const char *name, const char *src, int statik) {
+    char wave[64], detail[256], label[32];
+    char got[OUTCAP];
+    int n = 0;
+    DWORD rc = 0;
+    snprintf(label, sizeof(label), "%s%s", statik ? "s_" : "", name);
+    snprintf(wave, sizeof(wave), "out/%s.wave", label);
+    if (compile_wave_mode(src, wave, statik) != 0) {
+        report(0, label, "compile");
+        return 0;
+    }
+    if (run_wave(wave, got, OUTCAP, &n, &rc) != 0) {
+        report(0, label, "run");
+        return 0;
+    }
+    snprintf(detail, sizeof(detail), "rc=%lu got=%s", (unsigned long)rc, got);
+    report(rc == 1 && n == 0, label, detail);
     return 1;
 }
 
@@ -237,8 +257,8 @@ static int load_wave_hello(void) {
         report(0, "wave", "load");
         return 0;
     }
-    snprintf(detail, sizeof(detail), "got=%s", got);
-    report(gn == 17 && memcmp(got, "Hello from Wave!\n", 17) == 0, "wave", detail);
+    snprintf(detail, sizeof(detail), "rc=%lu got=%s", (unsigned long)rc, got);
+    report(rc == 0 && gn == 17 && memcmp(got, "Hello from Wave!\n", 17) == 0, "wave", detail);
     return 1;
 }
 
@@ -281,9 +301,19 @@ static int stage0(void) {
         {"draw", "tests/lang_draw.wave", "255\n128\n64\n"},
         {"gui", "tests/lang_gui.wave", "32\n32\n3447003\n"},
         {"keep", "tests/lang_keep.wave", "hit\ndone\n"},
-        {"os", "tests/os_probe.wave", "1\n6\n6\ntime\nfreq\n"},
+        {"os", "tests/os_probe.wave", "1\n15\n15\ntime\nfreq\n"},
         {"bridge", "tests/os_bridge.wave", "1\n64\n64\n64\n"},
         {"osmem", "tests/os_mem.wave", "reserve\n65\n"},
+        {"osbare", "tests/os_bare.wave", "15\n1\n64\n"},
+        {"osfate", "tests/os_fate.wave", "1\n1\npixels\n"},
+        {"osrules", "tests/os_rules.wave", "15\nadapt\n"},
+        {"clipeek", "tests/cli_peek.wave", "64\ntick\n"},
+        {"clifs", "tests/cli_fs.wave", "wave\nwave\n2\n1\n"},
+        {"shadow", "tests/reg_shadow.wave", "11\n100\n15\n100\n105\n"},
+        {"strloop", "tests/reg_strloop.wave", "100000\n0\n"},
+        {"negfloat", "tests/reg_negfloat.wave", "-0.5\n-0.125\n-3.75\n0\n"},
+        {"intmin", "tests/reg_intmin.wave", "-9223372036854775808\n"},
+        {"topret", "tests/reg_topret.wave", "ok\n"},
     };
     char lo[OUTCAP], hi[OUTCAP];
     int ln = 0, hn = 0;
@@ -292,14 +322,32 @@ static int stage0(void) {
     int i, ok;
 
     for (i = 0; i < (int)(sizeof(gates) / sizeof(gates[0])); i++) expect_wave(gates[i].name, gates[i].src, gates[i].expect);
+    expect_wave_fail_mode("divzero", "tests/reg_divzero.wave", 0);
+    expect_wave_fail_mode("intmindiv", "tests/reg_intmindiv.wave", 0);
+
+    {
+        char cmd[1024], eout[OUTCAP], eerr[OUTCAP];
+        int en = 0, een = 0;
+        DWORD erc = 1;
+        snprintf(cmd, sizeof(cmd), "\"%s\" gates/print.wave --dynamic --elf -o out/reg_elf.elf", wave0);
+        if (spawn_capture(cmd, eout, OUTCAP, &en, eerr, OUTCAP, &een, &erc) != 0 || erc != 0) {
+            report(0, "elfdyn", "compile");
+        } else {
+            run_wsl("chmod +x out/reg_elf.elf; ./out/reg_elf.elf", eout, OUTCAP, &en, &erc);
+            snprintf(detail, sizeof(detail), "rc=%lu got=%s", (unsigned long)erc, eout);
+            report(erc == 0 && en == 23 && memcmp(eout, "[1, 2, 3]\n{x: 7, y: 8}\n", 23) == 0, "elfdyn", detail);
+        }
+    }
 
     if (compile_wave("gates/field_lo.wave", "out/field_lo.wave", 1) != 0 ||
         compile_wave("gates/field_hi.wave", "out/field_hi.wave", 1) != 0) {
         report(0, "field", "compile");
     } else {
+        DWORD rc2 = 1;
         run_wave("out/field_lo.wave", lo, OUTCAP, &ln, &rc);
-        run_wave("out/field_hi.wave", hi, OUTCAP, &hn, &rc);
-        ok = !files_equal("out/field_lo.wave", "out/field_hi.wave", NULL) &&
+        run_wave("out/field_hi.wave", hi, OUTCAP, &hn, &rc2);
+        ok = rc == 0 && rc2 == 0 &&
+             !files_equal("out/field_lo.wave", "out/field_hi.wave", NULL) &&
              ln == 6 && hn == 6 &&
              memcmp(lo, "0\n1\n2\n", 6) == 0 && memcmp(hi, "0\n1\n2\n", 6) == 0;
         snprintf(detail, sizeof(detail), "bytes_differ=%d lo=%s hi=%s",
@@ -330,6 +378,109 @@ static int stage0(void) {
     }
 
     load_wave_hello();
+
+    if (compile_wave("system/cli.wave", "out/cli.wave", 1) != 0) {
+        report(0, "cli", "compile");
+    } else {
+        char got[OUTCAP];
+        int n = 0;
+        DWORD rc = 1;
+        char detail[256];
+        run_wsl("chmod +x wave; ./wave out/cli.wave echo hello", got, OUTCAP, &n, &rc);
+        snprintf(detail, sizeof(detail), "echo got=%s", got);
+        report(n == 6 && memcmp(got, "hello\n", 6) == 0, "cli", detail);
+        run_wsl("chmod +x wave; ./wave out/cli.wave uname", got, OUTCAP, &n, &rc);
+        snprintf(detail, sizeof(detail), "uname got=%s", got);
+        report(n == 16 && memcmp(got, "Wave CLI x86_64\n", 16) == 0, "cliuname", detail);
+        run_wsl("chmod +x wave; ./wave out/cli.wave help", got, OUTCAP, &n, &rc);
+        snprintf(detail, sizeof(detail), "help got=%s", got);
+        report(n > 20 && strstr(got, "help ls cd pwd") != NULL, "clihelp", detail);
+    }
+
+    if (compile_wave("gates/hello.wave", "out/hello_cli.wave", 1) != 0 ||
+        compile_wave("tests/cli_sys.wave", "out/cli_sys.wave", 1) != 0) {
+        report(0, "clirun", "compile");
+    } else {
+        char got[OUTCAP];
+        int n = 0;
+        DWORD rc = 1;
+        char detail[256];
+        run_wave("out/cli_sys.wave", got, OUTCAP, &n, &rc);
+        snprintf(detail, sizeof(detail), "got=%s", got);
+        report(strstr(got, "Hello from Wave!") != NULL && strstr(got, "0\n") != NULL, "clirun", detail);
+    }
+
+    if (compile_wave("val/val.wave", "out/val.wave", 1) != 0) {
+        report(0, "val", "compile");
+    } else {
+        char got[OUTCAP];
+        int n = 0;
+        DWORD rc = 1;
+        char detail[256];
+        run_wsl("chmod +x wave; ./wave out/val.wave uname", got, OUTCAP, &n, &rc);
+        snprintf(detail, sizeof(detail), "uname got=%s", got);
+        report(n == 19 && memcmp(got, "Val-OS Wave x86_64\n", 19) == 0, "val", detail);
+        run_wsl("chmod +x wave; ./wave out/val.wave echo hello", got, OUTCAP, &n, &rc);
+        snprintf(detail, sizeof(detail), "echo got=%s", got);
+        report(n == 6 && memcmp(got, "hello\n", 6) == 0, "valecho", detail);
+        run_wsl("chmod +x wave; ./wave out/val.wave ls val", got, OUTCAP, &n, &rc);
+        snprintf(detail, sizeof(detail), "ls got=%s", got);
+        report(strstr(got, "val.wave") != NULL && strstr(got, "shell.wave") != NULL, "valls", detail);
+        run_wsl("chmod +x wave wave0; ./wave out/val.wave compile gates/hello.wave out/val_hello.wave && ./wave out/val.wave run out/val_hello.wave", got, OUTCAP, &n, &rc);
+        snprintf(detail, sizeof(detail), "run got=%s", got);
+        report(strstr(got, "Hello from Wave!") != NULL && strstr(got, "0\n") != NULL, "valrun", detail);
+    }
+
+    if (compile_wave("tests/val_fs.wave", "out/val_fs.wave", 1) != 0) {
+        report(0, "valfs", "compile");
+    } else {
+        char got[OUTCAP];
+        int n = 0;
+        DWORD rc = 1;
+        char detail[256];
+        run_wave("out/val_fs.wave", got, OUTCAP, &n, &rc);
+        snprintf(detail, sizeof(detail), "got=%s", got);
+        report(n == 14 && memcmp(got, "hello.wave\nok\n", 14) == 0, "valfs", detail);
+    }
+
+    if (compile_wave("tests/val_boot.wave", "out/val_boot.wave", 1) != 0) {
+        report(0, "valboot", "compile");
+    } else {
+        char got[OUTCAP];
+        int n = 0;
+        DWORD rc = 1;
+        char detail[256];
+        run_wsl("rm -f out/val_fate.mem; chmod +x wave; ./wave out/val_boot.wave", got, OUTCAP, &n, &rc);
+        snprintf(detail, sizeof(detail), "first got=%s", got);
+        report(n == 2 && memcmp(got, "1\n", 2) == 0, "valboot", detail);
+        run_wave("out/val_boot.wave", got, OUTCAP, &n, &rc);
+        snprintf(detail, sizeof(detail), "fast got=%s", got);
+        report(n == 2 && memcmp(got, "2\n", 2) == 0, "valfast", detail);
+    }
+
+    if (compile_wave("tests/val_gpu.wave", "out/val_gpu.wave", 1) != 0) {
+        report(0, "valgpu", "compile");
+    } else {
+        char got[OUTCAP];
+        int n = 0;
+        DWORD rc = 1;
+        char detail[256];
+        run_wave("out/val_gpu.wave", got, OUTCAP, &n, &rc);
+        snprintf(detail, sizeof(detail), "got=%s", got);
+        report(n == 2 && memcmp(got, "1\n", 2) == 0, "valgpu", detail);
+    }
+
+    if (compile_wave("tests/val_adapt.wave", "out/val_adapt.wave", 1) != 0) {
+        report(0, "valadapt", "compile");
+    } else {
+        char got[OUTCAP];
+        int n = 0;
+        DWORD rc = 1;
+        char detail[256];
+        run_wave("out/val_adapt.wave", got, OUTCAP, &n, &rc);
+        snprintf(detail, sizeof(detail), "got=%s", got);
+        report(n == 8 && memcmp(got, "65\n80\n1\n", 8) == 0, "valadapt", detail);
+    }
     return failed ? 1 : 0;
 }
 
@@ -355,7 +506,10 @@ static int stage_static(void) {
         {"tile", "tests/tile_alloc.wave", "65\n4\nused\n0\n"},
         {"pipe", "tests/lang_static_pipe.wave", "202\n"},
         {"draw", "tests/lang_static_draw.wave", "77\n1\n"},
-        {"os", "tests/os_static.wave", "1\n6\n"},
+        {"os", "tests/os_static.wave", "1\n15\n"},
+        {"shadow", "tests/reg_shadow.wave", "11\n100\n15\n100\n105\n"},
+        {"intmin", "tests/reg_intmin.wave", "-9223372036854775808\n"},
+        {"topret", "tests/reg_topret.wave", "ok\n"},
     };
     char lo[OUTCAP], hi[OUTCAP];
     int ln = 0, hn = 0;
@@ -367,6 +521,8 @@ static int stage_static(void) {
 
     for (i = 0; i < (int)(sizeof(gates) / sizeof(gates[0])); i++)
         expect_wave_mode(gates[i].name, gates[i].src, gates[i].expect, 1);
+    expect_wave_fail_mode("divzero", "tests/reg_divzero.wave", 1);
+    expect_wave_fail_mode("intmindiv", "tests/reg_intmindiv.wave", 1);
 
     if (compile_wave_mode("gates/field_lo.wave", "out/s_field_lo.wave", 1) != 0 ||
         compile_wave_mode("gates/field_hi.wave", "out/s_field_hi.wave", 1) != 0) {
@@ -462,8 +618,8 @@ static int boot(void) {
         snprintf(script, sizeof(script), "chmod +x wave; ./wave out/boot_b1.wave %s %s", src, wave);
         run_wsl(script, out, OUTCAP, &n, &rc);
         run_wave(wave, out, OUTCAP, &n, &rc);
-        snprintf(detail, sizeof(detail), "got=%s", out);
-        report(n == (int)strlen(gates[i].expect) && memcmp(out, gates[i].expect, (size_t)n) == 0,
+        snprintf(detail, sizeof(detail), "rc=%lu got=%s", (unsigned long)rc, out);
+        report(rc == 0 && n == (int)strlen(gates[i].expect) && memcmp(out, gates[i].expect, (size_t)n) == 0,
                gates[i].name, detail);
     }
     printf("%d failed\n", failed);

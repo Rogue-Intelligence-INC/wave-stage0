@@ -1,0 +1,44 @@
+# Val kernel. Fate decides mode, memory, and adaptation.
+
+val_mode = 2
+val_batch = 1
+
+fn fate_decide_pool size {
+    when fate.i() > 800 { -> 0 }
+    when fate.r() > 800 { -> 1 }
+    when fate.e() > 500 { -> 3 }
+    -> 2
+}
+
+fn val_adapt {
+    fate on
+    fate.observe()
+    val_batch = fate.batch()
+    when tile.ratio() > 800 { tile.compact() }
+    when val_gpu_ok {
+        when fate.i() < 700 { fate.field(700, fate.e(), fate.r()) }
+    }
+    val_mem_save()
+}
+
+fn val_set_mode n {
+    val_mode = n
+    fate on
+    when n == 1 { fate.limit(65) }
+    when n == 2 { fate.limit(70) }
+    when n == 3 { fate.limit(80) }
+    val_adapt()
+}
+
+fn val_boot {
+    out "Val-OS\n"
+    out "Fate Engine initializing...\n"
+    val_fate_boot(1)
+    val_set_mode(val_mode)
+    out "System ready\n"
+}
+
+fn val_boot_quiet {
+    val_fate_boot(0)
+    val_set_mode(val_mode)
+}

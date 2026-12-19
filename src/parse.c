@@ -91,7 +91,8 @@ static Expr *parse_postfix(Lexer *L, Expr *e) {
 
 static int is_os_ns(const char *name) {
     return strcmp(name, "platform") == 0 || strcmp(name, "compat") == 0 ||
-           strcmp(name, "bridge") == 0;
+           strcmp(name, "bridge") == 0 || strcmp(name, "bare") == 0 ||
+           strcmp(name, "fs") == 0 || strcmp(name, "sys") == 0;
 }
 
 static Expr *parse_primary(Lexer *L) {
@@ -205,6 +206,13 @@ static Expr *parse_primary(Lexer *L) {
             expect(L, TK_RPAREN, ")");
             return e;
         }
+        if (strcmp(name, "peek32") == 0 && L->tok.kind == TK_LPAREN) {
+            lex_next(L);
+            Expr *e = new_ex(EX_PEEK32, line);
+            e->a = parse_expr(L);
+            expect(L, TK_RPAREN, ")");
+            return e;
+        }
         if (strcmp(name, "peek64") == 0 && L->tok.kind == TK_LPAREN) {
             lex_next(L);
             Expr *e = new_ex(EX_PEEK64, line);
@@ -239,8 +247,21 @@ static Expr *parse_primary(Lexer *L) {
             Expr *e = new_ex(EX_CALL, line);
             snprintf(e->name, WAVE_MAX_NAME, "fate.%s", L->tok.text);
             lex_next(L);
-            expect(L, TK_LPAREN, "(");
-            expect(L, TK_RPAREN, ")");
+            if (L->tok.kind == TK_LPAREN) {
+                lex_next(L);
+                if (L->tok.kind != TK_RPAREN) {
+                    for (;;) {
+                        if (e->nargs >= WAVE_MAX_ARGS) die("line %d: too many args", line);
+                        e->args[e->nargs++] = parse_expr(L);
+                        if (L->tok.kind == TK_COMMA) {
+                            lex_next(L);
+                            continue;
+                        }
+                        break;
+                    }
+                }
+                expect(L, TK_RPAREN, ")");
+            }
             return e;
         }
         if (strcmp(name, "db") == 0 && L->tok.kind == TK_DOT) {
@@ -450,7 +471,8 @@ static int is_lang_head(Lexer *L) {
            is_kw(L, "on") || is_kw(L, "layout") || is_kw(L, "shape") ||
            is_kw(L, "render") || is_kw(L, "save") || is_kw(L, "pixel") ||
            is_kw(L, "event") || is_kw(L, "gradient") || is_kw(L, "ui") ||
-           is_kw(L, "platform") || is_kw(L, "compat") || is_kw(L, "bridge");
+           is_kw(L, "platform") || is_kw(L, "compat") || is_kw(L, "bridge") ||
+           is_kw(L, "bare") || is_kw(L, "fs") || is_kw(L, "sys");
 }
 
 static void parse_call_args(Lexer *L, Stmt *s, int line, int names_as_str) {
@@ -678,6 +700,18 @@ Stmt *parse_stmt(Lexer *L, Program *P) {
         end_stmt(L);
         return s;
     }
+    if (is_kw(L, "poke32")) {
+        lex_next(L);
+        expect(L, TK_LPAREN, "(");
+        Stmt *s = new_st(ST_POKE32, line);
+        s->a = parse_expr(L);
+        expect(L, TK_COMMA, ",");
+        s->b = parse_expr(L);
+        expect(L, TK_RPAREN, ")");
+        add_stmt(P, s);
+        end_stmt(L);
+        return s;
+    }
     if (is_kw(L, "poke64")) {
         lex_next(L);
         expect(L, TK_LPAREN, "(");
@@ -701,16 +735,20 @@ Stmt *parse_stmt(Lexer *L, Program *P) {
         return s;
     }
     if (is_kw(L, "fate")) {
-        lex_next(L);
-        Stmt *s = new_st(ST_FATE, line);
-        if (is_kw(L, "on")) s->fate_on = 1;
-        else if (is_kw(L, "off")) s->fate_on = 0;
-        else die("line %d: expected fate on/off", line);
-        lex_next(L);
-        P->fate_on = s->fate_on;
-        add_stmt(P, s);
-        end_stmt(L);
-        return s;
+        Lexer look = *L;
+        lex_next(&look);
+        if (look.tok.kind != TK_DOT) {
+            lex_next(L);
+            Stmt *s = new_st(ST_FATE, line);
+            if (is_kw(L, "on")) s->fate_on = 1;
+            else if (is_kw(L, "off")) s->fate_on = 0;
+            else die("line %d: expected fate on/off", line);
+            lex_next(L);
+            P->fate_on = s->fate_on;
+            add_stmt(P, s);
+            end_stmt(L);
+            return s;
+        }
     }
     if (is_kw(L, "fn")) {
         lex_next(L);

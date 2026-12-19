@@ -57,11 +57,25 @@ static void emit_alloc(Ctx *C) {
     C->rt_alloc = here(C);
     e8(C, 0x48); e8(C, 0x83); e8(C, 0xc7); e8(C, 0x07);
     e8(C, 0x48); e8(C, 0x83); e8(C, 0xe7); e8(C, 0xf8);
+    e8(C, 0x48); e8(C, 0xbb); e64(C, WAVE_MEM_BASE + WAVE_TILE_OFF + TILE_SLOT_DISPATCH);
+    e8(C, 0x48); e8(C, 0x8b); e8(C, 0x03);
+    e8(C, 0x48); e8(C, 0x85); e8(C, 0xc0);
+    e8(C, 0x0f); e8(C, 0x84); size_t bump = here(C); e32(C, 0);
     emit_tile_alloc_rdi(C);
     e8(C, 0x48); e8(C, 0x85); e8(C, 0xc0);
     e8(C, 0x0f); e8(C, 0x84); size_t bad = here(C); e32(C, 0);
     ret(C);
+    patch32(C, bump, (uint32_t)(here(C) - (bump + 4)));
+    mov_rbx_mem(C, HEAP_CELL);
+    e8(C, 0x48); e8(C, 0x8b); e8(C, 0x03);
+    e8(C, 0x48); e8(C, 0x8d); e8(C, 0x0c); e8(C, 0x38);
+    e8(C, 0x48); e8(C, 0xba); e64(C, HEAP_LIMIT);
+    e8(C, 0x48); e8(C, 0x39); e8(C, 0xd1);
+    e8(C, 0x0f); e8(C, 0x87); size_t oom = here(C); e32(C, 0);
+    e8(C, 0x48); e8(C, 0x89); e8(C, 0x0b);
+    ret(C);
     patch32(C, bad, (uint32_t)(C->rt_fail - (bad + 4)));
+    patch32(C, oom, (uint32_t)(C->rt_fail - (oom + 4)));
 }
 
 static void emit_make_str(Ctx *C) {
@@ -243,8 +257,32 @@ static void emit_alu(Ctx *C) {
     patch_to(C, &iadd, here(C)); e8(C, 0x48); e8(C, 0x01); e8(C, 0xd8); jmp(C, &idone);
     patch_to(C, &isub, here(C)); e8(C, 0x48); e8(C, 0x29); e8(C, 0xd8); jmp(C, &idone);
     patch_to(C, &imul, here(C)); e8(C, 0x48); e8(C, 0x0f); e8(C, 0xaf); e8(C, 0xc3); jmp(C, &idone);
-    patch_to(C, &idiv, here(C)); e8(C, 0x48); e8(C, 0x99); e8(C, 0x48); e8(C, 0xf7); e8(C, 0xfb); jmp(C, &idone);
-    patch_to(C, &imod, here(C)); e8(C, 0x48); e8(C, 0x99); e8(C, 0x48); e8(C, 0xf7); e8(C, 0xfb); e8(C, 0x48); e8(C, 0x89); e8(C, 0xd0);
+    patch_to(C, &idiv, here(C));
+    {
+        Lab dok = {0};
+        e8(C, 0x48); e8(C, 0x85); e8(C, 0xdb);
+        e8(C, 0x0f); e8(C, 0x84); e32(C, (uint32_t)(C->rt_fail - (here(C) + 4)));
+        e8(C, 0x48); e8(C, 0x83); e8(C, 0xfb); e8(C, 0xff);
+        jcc(C, 0x85, &dok);
+        e8(C, 0x48); e8(C, 0xb9); e64(C, 0x8000000000000000ull);
+        e8(C, 0x48); e8(C, 0x39); e8(C, 0xc8);
+        e8(C, 0x0f); e8(C, 0x84); e32(C, (uint32_t)(C->rt_fail - (here(C) + 4)));
+        patch_to(C, &dok, here(C));
+    }
+    e8(C, 0x48); e8(C, 0x99); e8(C, 0x48); e8(C, 0xf7); e8(C, 0xfb); jmp(C, &idone);
+    patch_to(C, &imod, here(C));
+    {
+        Lab mok = {0};
+        e8(C, 0x48); e8(C, 0x85); e8(C, 0xdb);
+        e8(C, 0x0f); e8(C, 0x84); e32(C, (uint32_t)(C->rt_fail - (here(C) + 4)));
+        e8(C, 0x48); e8(C, 0x83); e8(C, 0xfb); e8(C, 0xff);
+        jcc(C, 0x85, &mok);
+        e8(C, 0x48); e8(C, 0xb9); e64(C, 0x8000000000000000ull);
+        e8(C, 0x48); e8(C, 0x39); e8(C, 0xc8);
+        e8(C, 0x0f); e8(C, 0x84); e32(C, (uint32_t)(C->rt_fail - (here(C) + 4)));
+        patch_to(C, &mok, here(C));
+    }
+    e8(C, 0x48); e8(C, 0x99); e8(C, 0x48); e8(C, 0xf7); e8(C, 0xfb); e8(C, 0x48); e8(C, 0x89); e8(C, 0xd0);
     patch_to(C, &idone, here(C));
     e8(C, 0x48); e8(C, 0x31); e8(C, 0xd2);
     ret(C);
@@ -495,6 +533,19 @@ static void emit_out(Ctx *C) {
     jmp(C, &done);
 
     patch_to(C, &o_float, here(C));
+    {
+        Lab f_nonneg = {0};
+        e8(C, 0x48); e8(C, 0x85); e8(C, 0xc0);
+        jcc(C, 0x89, &f_nonneg);
+        e8(C, 0x48); e8(C, 0xbb); e64(C, 0x7fffffffffffffffull);
+        e8(C, 0x48); e8(C, 0x21); e8(C, 0xd8);
+        e8(C, 0x48); e8(C, 0x85); e8(C, 0xc0);
+        jcc(C, 0x84, &f_nonneg);
+        push_rax(C);
+        emit_putc(C, '-');
+        pop_rax(C);
+        patch_to(C, &f_nonneg, here(C));
+    }
     e8(C, 0x66); e8(C, 0x48); e8(C, 0x0f); e8(C, 0x6e); e8(C, 0xc0);
     e8(C, 0x48); e8(C, 0x83); e8(C, 0xec); e8(C, 0x10);
     e8(C, 0xf2); e8(C, 0x0f); e8(C, 0x11); e8(C, 0x04); e8(C, 0x24);

@@ -36,6 +36,12 @@ static void add_local(Op *fr, const char *name) {
     strncpy(fr->locals[fr->nlocals++], name, WAVE_MAX_NAME - 1);
 }
 
+static void add_param(Op *fr, const char *name) {
+    if (has_local(fr, name)) return;
+    if (fr->nlocals >= WAVE_MAX_LOCALS) die("too many locals");
+    strncpy(fr->locals[fr->nlocals++], name, WAVE_MAX_NAME - 1);
+}
+
 static void add_global(const char *name) {
     if (is_global(name)) return;
     if (g_ngames >= WAVE_MAX_LOCALS) die("too many globals");
@@ -132,6 +138,11 @@ static Op *rw_expr(Expr *e, Op *fr) {
         o->a = r;
         return o;
     }
+    case EX_PEEK32: {
+        Op *o = new_op(OP_PEEK32);
+        o->a = rw_expr(e->a, fr);
+        return o;
+    }
     case EX_PEEK64: {
         Op *o = new_op(OP_PEEK64);
         o->a = rw_expr(e->a, fr);
@@ -145,7 +156,8 @@ static Op *rw_expr(Expr *e, Op *fr) {
             strncmp(e->name, "layout.", 7) == 0 || strncmp(e->name, "gradient.", 9) == 0 ||
             strncmp(e->name, "ui.", 3) == 0 || strcmp(e->name, "render") == 0 || strcmp(e->name, "save") == 0 ||
             strncmp(e->name, "platform.", 9) == 0 || strncmp(e->name, "compat.", 7) == 0 ||
-            strncmp(e->name, "bridge.", 7) == 0) {
+            strncmp(e->name, "bridge.", 7) == 0 || strncmp(e->name, "bare.", 5) == 0 ||
+            strncmp(e->name, "fs.", 3) == 0 || strncmp(e->name, "sys.", 4) == 0) {
             Op *o = new_op(OP_EFFECT);
             strncpy(o->sys, e->name, sizeof(o->sys) - 1);
             o->nargs = e->nargs;
@@ -183,7 +195,8 @@ static Op *rw_expr(Expr *e, Op *fr) {
                   strcmp(e->a->name, "layout") == 0 || strcmp(e->a->name, "pixel") == 0 ||
                   strcmp(e->a->name, "graphics") == 0 || strcmp(e->a->name, "gradient") == 0 ||
                   strcmp(e->a->name, "ui") == 0 || strcmp(e->a->name, "platform") == 0 ||
-                  strcmp(e->a->name, "compat") == 0 || strcmp(e->a->name, "bridge") == 0);
+                  strcmp(e->a->name, "compat") == 0 || strcmp(e->a->name, "bridge") == 0 ||
+                  strcmp(e->a->name, "fs") == 0 || strcmp(e->a->name, "sys") == 0);
         Op *o = new_op(OP_EFFECT);
         if (ns) {
             snprintf(o->sys, sizeof(o->sys), "%s.%s", e->a->name, e->name);
@@ -389,11 +402,14 @@ static Op *rw_stmt(Stmt *s, Op *fr) {
             strncmp(s->name, "window.", 7) == 0 || strncmp(s->name, "component.", 10) == 0 ||
             strncmp(s->name, "gui.", 4) == 0 || strncmp(s->name, "keep.", 5) == 0 ||
             strncmp(s->name, "event.", 6) == 0 || strncmp(s->name, "shape.", 6) == 0 ||
-            strncmp(s->name, "pixel.", 6) == 0 ||             strncmp(s->name, "layout.", 7) == 0 || strncmp(s->name, "gradient.", 9) == 0 ||
+            strncmp(s->name, "pixel.", 6) == 0 || strncmp(s->name, "layout.", 7) == 0 ||
+            strncmp(s->name, "gradient.", 9) == 0 ||
             strncmp(s->name, "ui.", 3) == 0 ||
             strcmp(s->name, "render") == 0 || strcmp(s->name, "save") == 0 ||
             strncmp(s->name, "platform.", 9) == 0 || strncmp(s->name, "compat.", 7) == 0 ||
-            strncmp(s->name, "bridge.", 7) == 0) {
+            strncmp(s->name, "bridge.", 7) == 0 || strncmp(s->name, "bare.", 5) == 0 ||
+            strncmp(s->name, "fs.", 3) == 0 || strncmp(s->name, "sys.", 4) == 0 ||
+            strncmp(s->name, "fate.", 5) == 0) {
             Op *o = new_op(OP_EFFECT);
             strncpy(o->sys, s->name, sizeof(o->sys) - 1);
             o->nargs = s->nargs;
@@ -410,6 +426,12 @@ static Op *rw_stmt(Stmt *s, Op *fr) {
         strncpy(o->name, s->name, WAVE_MAX_NAME - 1);
         o->nargs = s->nargs;
         for (int i = 0; i < s->nargs; i++) o->args[i] = rw_expr(s->args[i], fr);
+        return o;
+    }
+    case ST_POKE32: {
+        Op *o = new_op(OP_POKE32);
+        o->a = rw_expr(s->a, fr);
+        o->b = rw_expr(s->b, fr);
         return o;
     }
     case ST_POKE64: {
@@ -570,7 +592,7 @@ static Op *rw_fn(Stmt *s) {
     fr->nparams = s->nparams;
     for (int i = 0; i < s->nparams; i++) {
         strncpy(fr->params[i], s->params[i], WAVE_MAX_NAME - 1);
-        add_local(fr, s->params[i]);
+        add_param(fr, s->params[i]);
     }
     Op *seq = new_op(OP_SEQ);
     for (int i = 0; i < s->nparams; i++) {

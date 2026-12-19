@@ -1,4 +1,5 @@
 #include "derive_priv.h"
+#include "os.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -102,13 +103,15 @@ static void push_rax(Ctx *C) { e8(C, 0x50); }
 static void emit_eval(Ctx *C, Op *o);
 static void emit_node(Ctx *C, Op *o);
 static void emit_effect(Ctx *C, Op *o);
+static void emit_path_rdi(Ctx *C, Op *arg);
+static void emit_syscall3(Ctx *C, int nr);
 
 static void check_static(Op *o) {
     if (!o) return;
     if (o->kind == OP_LIT && o->ty == TY_FLOAT) die("static version rejects float");
     if (o->kind == OP_MAKEARR || o->kind == OP_MAKEOBJ || o->kind == OP_LEN)
         die("static version rejects dynamic values");
-    if (o->kind == OP_PEEK64 || o->kind == OP_POKE64) {
+    if (o->kind == OP_PEEK32 || o->kind == OP_POKE32 || o->kind == OP_PEEK64 || o->kind == OP_POKE64) {
         check_static(o->a);
         check_static(o->b);
         return;
@@ -142,6 +145,61 @@ static void emit_ref_off(Ctx *C, Op *r) {
 static void emit_mem_addr(Ctx *C) {
     e8(C, 0x48); e8(C, 0xbb); e64(C, WAVE_MEM_BASE);
     e8(C, 0x48); e8(C, 0x01); e8(C, 0xd8);
+}
+
+static void emit_os_touch(Ctx *C) {
+    e8(C, 0x48); e8(C, 0x3d); e32(C, WAVE_OS_RESERVE);
+    e8(C, 0x0f); e8(C, 0x83); size_t skip = here(C); e32(C, 0);
+    e8(C, 0x50);
+    e8(C, 0x48); e8(C, 0xa1); e64(C, WAVE_MEM_BASE + OS_REFRESH_FN);
+    e8(C, 0x48); e8(C, 0x85); e8(C, 0xc0);
+    e8(C, 0x0f); e8(C, 0x84); size_t miss = here(C); e32(C, 0);
+    e8(C, 0x48); e8(C, 0x89); e8(C, 0xe3);
+    e8(C, 0x48); e8(C, 0x83); e8(C, 0xe4); e8(C, 0xf0);
+    e8(C, 0x53);
+    e8(C, 0x48); e8(C, 0x83); e8(C, 0xec); e8(C, 0x08);
+    e8(C, 0xff); e8(C, 0xd0);
+    e8(C, 0x48); e8(C, 0x83); e8(C, 0xc4); e8(C, 0x08);
+    e8(C, 0x5c);
+    patch32(C, miss, (uint32_t)(here(C) - (miss + 4)));
+    e8(C, 0x58);
+    patch32(C, skip, (uint32_t)(here(C) - (skip + 4)));
+}
+
+static void emit_execve(Ctx *C, Op *o, int n) {
+    int i, bytes;
+    if (o->nargs < n) die("syscall.exec needs %d paths", n);
+    for (i = 0; i < n; i++) {
+        emit_path_rdi(C, o->args[i]);
+        e8(C, 0x57);
+    }
+    e8(C, 0x48); e8(C, 0x89); e8(C, 0xe3);
+    e8(C, 0x48); e8(C, 0x83); e8(C, 0xe4); e8(C, 0xf0);
+    bytes = (n + 2) * 8;
+    if (bytes & 15) bytes += 8;
+    e8(C, 0x48); e8(C, 0x81); e8(C, 0xec); e32(C, (uint32_t)bytes);
+    for (i = 0; i < n; i++) {
+        e8(C, 0x48); e8(C, 0x8b); e8(C, 0x83); e32(C, (uint32_t)((n - 1 - i) * 8));
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0x84); e8(C, 0x24); e32(C, (uint32_t)(i * 8));
+    }
+    e8(C, 0x48); e8(C, 0xc7); e8(C, 0x84); e8(C, 0x24); e32(C, (uint32_t)(n * 8)); e32(C, 0);
+    e8(C, 0x48); e8(C, 0xc7); e8(C, 0x84); e8(C, 0x24); e32(C, (uint32_t)((n + 1) * 8)); e32(C, 0);
+    e8(C, 0x48); e8(C, 0x8b); e8(C, 0x3c); e8(C, 0x24);
+    e8(C, 0x48); e8(C, 0x89); e8(C, 0xe6);
+    e8(C, 0x48); e8(C, 0x8d); e8(C, 0x94); e8(C, 0x24); e32(C, (uint32_t)((n + 1) * 8));
+    emit_syscall3(C, 59);
+    e8(C, 0x48); e8(C, 0x89); e8(C, 0xdc);
+}
+
+static void emit_path_rdi(Ctx *C, Op *arg) {
+    if (arg && arg->kind == OP_LIT && arg->str) {
+        emit_eval(C, arg);
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0xc7);
+        return;
+    }
+    emit_eval(C, arg);
+    emit_mem_addr(C);
+    e8(C, 0x48); e8(C, 0x89); e8(C, 0xc7);
 }
 
 static void emit_raw_str(Ctx *C, const char *s, int64_t n) {
@@ -179,8 +237,15 @@ static void emit_eval(Ctx *C, Op *o) {
     }
     case OP_LOAD8:
         emit_ref_off(C, o->a);
+        emit_os_touch(C);
         emit_mem_addr(C);
         e8(C, 0x48); e8(C, 0x0f); e8(C, 0xb6); e8(C, 0x00);
+        return;
+    case OP_PEEK32:
+        emit_eval(C, o->a);
+        emit_os_touch(C);
+        emit_mem_addr(C);
+        e8(C, 0x8b); e8(C, 0x00);
         return;
     case OP_PEEK64:
         if (emit_gpu_eval(C, o, 0, emit_eval)) return;
@@ -221,8 +286,18 @@ static void emit_eval(Ctx *C, Op *o) {
         if (o->op[0] == '+') { e8(C, 0x48); e8(C, 0x01); e8(C, 0xd8); }
         else if (o->op[0] == '-') { e8(C, 0x48); e8(C, 0x29); e8(C, 0xd8); }
         else if (o->op[0] == '*') { e8(C, 0x48); e8(C, 0x0f); e8(C, 0xaf); e8(C, 0xc3); }
-        else if (o->op[0] == '/') { e8(C, 0x48); e8(C, 0x99); e8(C, 0x48); e8(C, 0xf7); e8(C, 0xfb); }
-        else { e8(C, 0x48); e8(C, 0x99); e8(C, 0x48); e8(C, 0xf7); e8(C, 0xfb); e8(C, 0x48); e8(C, 0x89); e8(C, 0xd0); }
+        else {
+            e8(C, 0x48); e8(C, 0x85); e8(C, 0xdb);
+            e8(C, 0x0f); e8(C, 0x84); e32(C, (uint32_t)(C->rt_fail - (here(C) + 4)));
+            e8(C, 0x48); e8(C, 0x83); e8(C, 0xfb); e8(C, 0xff);
+            e8(C, 0x0f); e8(C, 0x85); size_t dok = here(C); e32(C, 0);
+            e8(C, 0x48); e8(C, 0xb9); e64(C, 0x8000000000000000ull);
+            e8(C, 0x48); e8(C, 0x39); e8(C, 0xc8);
+            e8(C, 0x0f); e8(C, 0x84); e32(C, (uint32_t)(C->rt_fail - (here(C) + 4)));
+            patch32(C, dok, (uint32_t)(here(C) - (dok + 4)));
+            e8(C, 0x48); e8(C, 0x99); e8(C, 0x48); e8(C, 0xf7); e8(C, 0xfb);
+            if (o->op[0] != '/') { e8(C, 0x48); e8(C, 0x89); e8(C, 0xd0); }
+        }
         return;
     }
     case OP_CMP: {
@@ -352,7 +427,7 @@ static void emit_write_rsi_rdx(Ctx *C) {
 
 static void emit_effect(Ctx *C, Op *o) {
     if (emit_gpu_effect(C, o, 0, emit_eval)) return;
-    if (emit_fate_effect(C, o, 0)) return;
+    if (emit_fate_effect(C, o, 0, emit_eval)) return;
     if (emit_tile_effect(C, o, 0, emit_eval)) return;
     if (emit_lang_effect(C, o, 0, emit_eval)) return;
     if (strcmp(o->sys, "outstr") == 0) {
@@ -437,6 +512,104 @@ static void emit_effect(Ctx *C, Op *o) {
         emit_syscall3(C, 3);
         return;
     }
+    if (strcmp(o->sys, "mkdir") == 0) {
+        if (o->nargs < 1) die("syscall.mkdir needs a path");
+        emit_path_rdi(C, o->args[0]);
+        if (o->nargs > 1) {
+            emit_eval(C, o->args[1]);
+            e8(C, 0x48); e8(C, 0x89); e8(C, 0xc6);
+        } else {
+            e8(C, 0x48); e8(C, 0xc7); e8(C, 0xc6); e32(C, 0755);
+        }
+        emit_syscall3(C, 83);
+        return;
+    }
+    if (strcmp(o->sys, "rmdir") == 0 || strcmp(o->sys, "unlink") == 0 || strcmp(o->sys, "chdir") == 0) {
+        if (o->nargs < 1) die("syscall.%s needs a path", o->sys);
+        emit_path_rdi(C, o->args[0]);
+        emit_syscall3(C, strcmp(o->sys, "rmdir") == 0 ? 84 : strcmp(o->sys, "unlink") == 0 ? 87 : 80);
+        return;
+    }
+    if (strcmp(o->sys, "rename") == 0) {
+        if (o->nargs < 2) die("syscall.rename needs 2 paths");
+        emit_path_rdi(C, o->args[0]);
+        e8(C, 0x57);
+        emit_path_rdi(C, o->args[1]);
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0xc6);
+        e8(C, 0x5f);
+        emit_syscall3(C, 82);
+        return;
+    }
+    if (strcmp(o->sys, "getcwd") == 0) {
+        if (o->nargs < 2) die("syscall.getcwd needs addr and len");
+        emit_eval(C, o->args[0]); emit_mem_addr(C);
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0xc7);
+        emit_eval(C, o->args[1]);
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0xc6);
+        emit_syscall3(C, 79);
+        return;
+    }
+    if (strcmp(o->sys, "getdents") == 0) {
+        if (o->nargs < 3) die("syscall.getdents needs 3 args");
+        emit_eval(C, o->args[0]);
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0xc7);
+        emit_eval(C, o->args[1]); emit_mem_addr(C);
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0xc6);
+        emit_eval(C, o->args[2]);
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0xc2);
+        emit_syscall3(C, 217);
+        return;
+    }
+    if (strcmp(o->sys, "stat") == 0) {
+        if (o->nargs < 2) die("syscall.stat needs path and addr");
+        emit_path_rdi(C, o->args[0]);
+        emit_eval(C, o->args[1]); emit_mem_addr(C);
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0xc6);
+        emit_syscall3(C, 4);
+        return;
+    }
+    if (strcmp(o->sys, "getpid") == 0) {
+        emit_syscall3(C, 39);
+        return;
+    }
+    if (strcmp(o->sys, "fork") == 0) {
+        emit_syscall3(C, 57);
+        return;
+    }
+    if (strcmp(o->sys, "wait") == 0) {
+        if (o->nargs < 1) die("syscall.wait needs a pid");
+        emit_eval(C, o->args[0]);
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0xc7);
+        e8(C, 0x48); e8(C, 0x83); e8(C, 0xec); e8(C, 0x10);
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0xe6);
+        e8(C, 0x48); e8(C, 0x31); e8(C, 0xd2);
+        e8(C, 0x4d); e8(C, 0x31); e8(C, 0xd2);
+        e8(C, 0x48); e8(C, 0xc7); e8(C, 0xc0); e32(C, 61);
+        e8(C, 0x0f); e8(C, 0x05);
+        e8(C, 0x48); e8(C, 0x83); e8(C, 0xf8); e8(C, 0x00);
+        e8(C, 0x0f); e8(C, 0x8c); size_t wfail = here(C); e32(C, 0);
+        e8(C, 0x8b); e8(C, 0x04); e8(C, 0x24);
+        e8(C, 0x48); e8(C, 0xc1); e8(C, 0xe8); e8(C, 0x08);
+        e8(C, 0x48); e8(C, 0x25); e32(C, 255);
+        e8(C, 0xe9); size_t wdone = here(C); e32(C, 0);
+        patch32(C, wfail, (uint32_t)(here(C) - (wfail + 4)));
+        e8(C, 0x48); e8(C, 0xc7); e8(C, 0xc0); e32(C, 0xffffffffu);
+        patch32(C, wdone, (uint32_t)(here(C) - (wdone + 4)));
+        e8(C, 0x48); e8(C, 0x83); e8(C, 0xc4); e8(C, 0x10);
+        return;
+    }
+    if (strcmp(o->sys, "exec") == 0) {
+        emit_execve(C, o, 1);
+        return;
+    }
+    if (strcmp(o->sys, "exec2") == 0) {
+        emit_execve(C, o, 2);
+        return;
+    }
+    if (strcmp(o->sys, "exec4") == 0) {
+        emit_execve(C, o, 4);
+        return;
+    }
     die("unknown effect %s", o->sys);
 }
 
@@ -497,6 +670,15 @@ static void emit_node(Ctx *C, Op *o) {
     }
     case OP_POKE64:
         emit_gpu_node(C, o, 0, emit_eval);
+        return;
+    case OP_POKE32:
+        emit_eval(C, o->b);
+        push_rax(C);
+        emit_eval(C, o->a);
+        emit_mem_addr(C);
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0xc3);
+        e8(C, 0x58);
+        e8(C, 0x89); e8(C, 0x03);
         return;
     case OP_STORE8:
         emit_eval(C, o->b);
@@ -727,12 +909,17 @@ void derive_x86_64_static(Op *root, Field field, Image *img) {
 
     emit_pack_argv(&C);
     emit_gpu_boot(&C, field);
+    emit_fate_boot(&C, field);
     emit_tile_boot(&C, field);
     emit_lang_boot(&C);
     e8(&C, 0xe9);
     size_t jmp_prog = here(&C);
     e32(&C, 0);
 
+    C.rt_fail = here(&C);
+    e8(&C, 0x48); e8(&C, 0xc7); e8(&C, 0xc7); e32(&C, 1);
+    e8(&C, 0x48); e8(&C, 0xc7); e8(&C, 0xc0); e32(&C, 60);
+    e8(&C, 0x0f); e8(&C, 0x05);
     emit_out_i64(&C);
     emit_arg_helpers(&C);
 
@@ -762,6 +949,10 @@ void derive_x86_64_static(Op *root, Field field, Image *img) {
     C.nret = 0;
     emit_prologue(&C);
     emit_node(&C, mainfr->a);
+    size_t prog_exit = here(&C);
+    for (int r = 0; r < C.nret; r++) {
+        patch32(&C, C.ret_fix[r], (uint32_t)(prog_exit - (C.ret_fix[r] + 4)));
+    }
     e8(&C, 0x48); e8(&C, 0x31); e8(&C, 0xff);
     mov_rax_imm(&C, 60);
     e8(&C, 0x0f); e8(&C, 0x05);

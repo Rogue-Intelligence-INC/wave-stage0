@@ -643,6 +643,20 @@ fn add_local off n {
     -> 0
 }
 
+fn add_param off n {
+    when find_local(off, n) >= 0 { -> 0 }
+    when nl >= 128 { fail(19) }
+    i = 0
+    loop {
+        when i >= n { break }
+        lnm[nl * 24 + i] = peek(off + i)
+        i = i + 1
+    }
+    lnm[nl * 24 + 23] = n
+    nl = nl + 1
+    -> 0
+}
+
 fn find_fn off n {
     i = 0
     loop {
@@ -1950,7 +1964,7 @@ fn compile_fn {
         when kind() != 2 { break }
         when np >= 6 { fail(61) }
         pn = copy_nm()
-        add_local(nm, pn)
+        add_param(nm, pn)
         i = 0
         loop {
             when i >= pn { break }

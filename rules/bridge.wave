@@ -1,0 +1,10 @@
+# Universal Bridge. Programs read the protocol; they do not own the devices.
+# Display 0x1000, input 0x2000, time 0x3000. 32-bit little-endian fields.
+
+fn bridge_read_env {
+    -> bridge.read()
+}
+
+fn bridge_wait {
+    bridge.wait_frame()
+}

@@ -1,0 +1,132 @@
+# Fate bootloader. Memory, detect, layout, pools, then jump to the kernel.
+
+buf vmem 128
+boot_kind = 0
+boot_mode_bits = 64
+val_kernel_base = 0x401000
+val_stack_base = 0
+val_heap_base = 0x4000
+
+fn vmem_put off v {
+    poke64(vmem + off, v)
+}
+
+fn vmem_get off {
+    -> peek64(vmem + off)
+}
+
+fn val_mem_save {
+    vmem_put(0, 0x56414C4641544531)
+    vmem_put(8, platform.probe())
+    vmem_put(16, compat.probe())
+    vmem_put(24, tile.size())
+    vmem_put(32, peek32(12292))
+    vmem_put(40, val_gpu_ok)
+    vmem_put(48, val_mode)
+    vmem_put(56, fate.quality())
+    vmem_put(64, fate.batch())
+    vmem_put(72, fate.i())
+    vmem_put(80, fate.e())
+    vmem_put(88, fate.r())
+    vmem_put(96, fate.limit())
+    vmem_put(104, boot_mode_bits)
+    fd = syscall.open("out/val_fate.mem", 577, 420)
+    when fd < 0 { -> 1 }
+    syscall.write(fd, vmem, 112)
+    syscall.close(fd)
+    -> 0
+}
+
+fn val_mem_load {
+    fd = syscall.open("out/val_fate.mem", 0, 0)
+    when fd < 0 { -> 0 }
+    n = syscall.read(fd, vmem, 112)
+    syscall.close(fd)
+    when n < 112 { -> 0 }
+    when vmem_get(0) != 0x56414C4641544531 { -> 0 }
+    -> 1
+}
+
+fn val_hw_changed {
+    when platform.probe() != vmem_get(8) { -> 1 }
+    when peek32(12292) != vmem_get(32) { -> 1 }
+    -> 0
+}
+
+fn val_detect {
+    platform.probe()
+    compat.probe()
+    bridge.read()
+    bare.full_init()
+    fate.observe()
+    val_gpu_probe()
+}
+
+fn val_apply_memory {
+    val_mode = vmem_get(48)
+    fate.field(vmem_get(72), vmem_get(80), vmem_get(88))
+    fate.limit(vmem_get(96))
+    val_gpu_ok = vmem_get(40)
+    boot_mode_bits = vmem_get(104)
+}
+
+fn val_init_pools {
+    fate.field(900, 200, 200)
+    a = tile.alloc(16)
+    tile.free(a, 16)
+    fate.field(200, 200, 900)
+    a = tile.alloc(16)
+    tile.free(a, 16)
+    fate.field(200, 200, 200)
+    a = tile.alloc(16)
+    tile.free(a, 16)
+    fate.field(200, 600, 200)
+    a = tile.alloc(16)
+    tile.free(a, 16)
+    fate.field(500, 500, 500)
+    tile.compact()
+}
+
+fn val_fate_boot verbose {
+    fate on
+    when verbose { out "[Fate] wake\n" }
+    when val_mem_load() {
+        when val_hw_changed() == 0 {
+            boot_kind = 2
+            val_apply_memory()
+            compat.probe()
+            bridge.read()
+            bare.full_init()
+            fate.observe()
+            val_gpu_probe()
+            when verbose { out "[Fate] memory restore, fast boot\n" }
+        } otherwise {
+            boot_kind = 1
+            when verbose { out "[Fate] hardware changed, detect again\n" }
+            val_detect()
+            val_init_pools()
+        }
+    } otherwise {
+        boot_kind = 1
+        when verbose { out "[Fate] first boot, full detect\n" }
+        val_detect()
+        val_init_pools()
+    }
+    when verbose {
+        out "[Fate] platform "
+        out platform.probe()
+        out "[Fate] compat "
+        out compat.probe()
+        out "[Fate] cpu bits "
+        out boot_mode_bits
+        out "[Fate] gpu "
+        out val_gpu_ok
+        out "[Fate] tile pools "
+        out tile.pools()
+        out "[Fate] kernel "
+        out val_kernel_base
+    }
+    val_mem_save()
+    when verbose { out "[Fate] jump kernel\n" }
+    -> boot_kind
+}

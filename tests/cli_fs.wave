@@ -1,0 +1,11 @@
+fs.mkdir("out/cli_fs_dir")
+fs.write("out/cli_fs_dir/a.txt", "wave")
+out fs.read("out/cli_fs_dir/a.txt")
+fs.copy("out/cli_fs_dir/a.txt", "out/cli_fs_dir/b.txt")
+out fs.read("out/cli_fs_dir/b.txt")
+names = fs.list("out/cli_fs_dir")
+out len(names)
+fs.remove("out/cli_fs_dir/a.txt")
+fs.remove("out/cli_fs_dir/b.txt")
+fs.remove("out/cli_fs_dir")
+out sys.pid() > 0

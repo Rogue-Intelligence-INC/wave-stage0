@@ -1,0 +1,133 @@
+# Val filesystem. Directory, file, and path operations use Wave syscalls.
+
+buf vfs_io 4096
+buf vfs_dents 4096
+buf vfs_cwd 256
+
+fn vfs_puts addr {
+    i = 0
+    loop {
+        c = peek(addr + i)
+        when c == 0 { break }
+        putchar(c)
+        i = i + 1
+    }
+    putchar(10)
+}
+
+fn vfs_skip_dot name {
+    when peek(name) != 46 { -> 0 }
+    when peek(name + 1) == 0 { -> 1 }
+    when peek(name + 1) == 46 {
+        when peek(name + 2) == 0 { -> 1 }
+    }
+    -> 0
+}
+
+fn vfs_list path {
+    fd = syscall.open(path, 0, 0)
+    when fd < 0 { -> 1 }
+    loop {
+        n = syscall.getdents(fd, vfs_dents, 4096)
+        when n <= 0 { break }
+        off = 0
+        loop {
+            when off >= n { break }
+            reclen = peek(vfs_dents + off + 16) + peek(vfs_dents + off + 17) * 256
+            when reclen <= 0 { break }
+            name = vfs_dents + off + 19
+            when vfs_skip_dot(name) == 0 { vfs_puts(name) }
+            off = off + reclen
+        }
+    }
+    syscall.close(fd)
+    -> 0
+}
+
+fn vfs_pwd {
+    syscall.getcwd(vfs_cwd, 256)
+    vfs_puts(vfs_cwd)
+    -> 0
+}
+
+fn vfs_cd path {
+    -> syscall.chdir(path)
+}
+
+fn vfs_mkdir path {
+    -> syscall.mkdir(path, 493)
+}
+
+fn vfs_rm path {
+    rc = syscall.unlink(path)
+    when rc == 0 { -> 0 }
+    -> syscall.rmdir(path)
+}
+
+fn vfs_mv a b {
+    -> syscall.rename(a, b)
+}
+
+fn vfs_cat path {
+    fd = syscall.open(path, 0, 0)
+    when fd < 0 { -> 1 }
+    loop {
+        n = syscall.read(fd, vfs_io, 4096)
+        when n <= 0 { break }
+        syscall.write(1, vfs_io, n)
+    }
+    syscall.close(fd)
+    -> 0
+}
+
+fn vfs_cp src dst {
+    in = syscall.open(src, 0, 0)
+    when in < 0 { -> 1 }
+    outfd = syscall.open(dst, 577, 420)
+    when outfd < 0 {
+        syscall.close(in)
+        -> 1
+    }
+    loop {
+        n = syscall.read(in, vfs_io, 4096)
+        when n <= 0 { break }
+        syscall.write(outfd, vfs_io, n)
+    }
+    syscall.close(in)
+    syscall.close(outfd)
+    -> 0
+}
+
+fn vfs_digits addr {
+    i = 0
+    when peek(addr) == 0 { -> 0 }
+    loop {
+        c = peek(addr + i)
+        when c == 0 { -> 1 }
+        when c < 48 { -> 0 }
+        when c > 57 { -> 0 }
+        i = i + 1
+    }
+    -> 0
+}
+
+fn vfs_ps {
+    out "  PID\n"
+    fd = syscall.open("/proc", 0, 0)
+    when fd < 0 { -> 1 }
+    loop {
+        n = syscall.getdents(fd, vfs_dents, 4096)
+        when n <= 0 { break }
+        off = 0
+        loop {
+            when off >= n { break }
+            reclen = peek(vfs_dents + off + 16) + peek(vfs_dents + off + 17) * 256
+            when reclen <= 0 { break }
+            name = vfs_dents + off + 19
+            when vfs_digits(name) { vfs_puts(name) }
+            off = off + reclen
+        }
+    }
+    syscall.close(fd)
+    -> 0
+}

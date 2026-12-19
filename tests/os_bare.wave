@@ -1,0 +1,4 @@
+use rules/bare_init
+out bare_full_init()
+out bridge.ready()
+out bridge.width()

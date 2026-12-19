@@ -1,0 +1,53 @@
+# Val login. Interactive sessions sign in before the shell.
+
+buf vuser_line 64
+
+fn vuser_read {
+    n = 0
+    loop {
+        c = getchar()
+        when c < 0 {
+            vuser_line[n] = 0
+            -> -1
+        }
+        when c == 10 {
+            vuser_line[n] = 0
+            -> n
+        }
+        when c != 13 {
+            when n < 60 {
+                vuser_line[n] = c
+                n = n + 1
+            }
+        }
+    }
+    -> n
+}
+
+fn vuser_is_val {
+    when vuser_line[0] != 118 { -> 0 }
+    when vuser_line[1] != 97 { -> 0 }
+    when vuser_line[2] != 108 { -> 0 }
+    when vuser_line[3] != 0 { -> 0 }
+    -> 1
+}
+
+fn val_login {
+    loop {
+        out "Val-OS Login\n"
+        emit "Username: "
+        when vuser_read() < 0 { -> 1 }
+        user_ok = vuser_is_val()
+        emit "Password: "
+        when vuser_read() < 0 { -> 1 }
+        pass_ok = vuser_is_val()
+        when user_ok {
+            when pass_ok {
+                out "Welcome, val\n"
+                -> 0
+            }
+        }
+        out "Invalid credentials\n"
+    }
+    -> 0
+}
