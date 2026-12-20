@@ -1,0 +1,132 @@
+# Fate adaptive drivers. Known classes take the generic interface.
+# Unknown devices stay listed, get a class fallback, and boot continues.
+
+use val/dev
+
+buf drv_exp 256
+buf drv_path 96
+drv_ready = 0
+drv_fp = 0
+drv_bound = 0
+drv_unknown = 0
+drv_adapt = 0
+
+fn drv_path_mem {
+    s = "out/val_drv.mem"
+    n = len(s)
+    i = 0
+    loop {
+        when i >= n { break }
+        drv_path[i] = s[i]
+        i = i + 1
+    }
+    drv_path[n] = 0
+}
+
+fn drv_generic class_base driver {
+    when driver != 0 { -> driver }
+    when class_base == 1 { -> 1 }
+    when class_base == 2 { -> 5 }
+    when class_base == 3 { -> 6 }
+    when class_base == 4 { -> 12 }
+    when class_base == 12 { -> 4 }
+    -> 0
+}
+
+fn drv_score bind driver {
+    score = bind * 100
+    when driver != 0 { score = score + 20 }
+    when bind >= 2 { score = score + 40 }
+    -> score
+}
+
+fn val_driver_adapt {
+    n = dev_count()
+    drv_bound = 0
+    drv_unknown = 0
+    drv_adapt = 0
+    drv_fp = dev_fp()
+    when platform.probe() != 3 {
+        drv_bound = dev_bound()
+        drv_ready = 1
+        -> drv_bound
+    }
+    i = 0
+    loop {
+        when i >= n { break }
+        rec = dev_rec(i)
+        cls = peek32(rec + 8)
+        base = cls / 16777216
+        driver = peek32(rec + 16)
+        bind = peek32(rec + 20)
+        fallback = drv_generic(base, driver)
+        when driver == 0 {
+            drv_unknown = drv_unknown + 1
+            when fallback != 0 {
+                driver = fallback
+                poke32(rec + 16, driver)
+                drv_adapt = drv_adapt + 1
+            }
+        }
+        when bind >= 2 { drv_bound = drv_bound + 1 }
+        poke32(rec + 24, drv_score(bind, driver))
+        when driver == 6 { fate.field(1000, fate.e(), 800) }
+        when driver == 3 { fate.field(fate.i(), fate.e(), 800) }
+        when driver == 5 { fate.field(fate.i(), 400, fate.r()) }
+        i = i + 1
+    }
+    drv_ready = 1
+    val_driver_save()
+    -> drv_bound
+}
+
+fn val_driver_save {
+    poke(drv_exp, 86)
+    poke(drv_exp + 1, 65)
+    poke(drv_exp + 2, 76)
+    poke(drv_exp + 3, 69)
+    poke(drv_exp + 4, 88)
+    poke(drv_exp + 5, 80)
+    poke(drv_exp + 6, 48)
+    poke(drv_exp + 7, 49)
+    poke64(drv_exp + 8, 3)
+    poke64(drv_exp + 16, drv_fp)
+    poke64(drv_exp + 24, drv_bound)
+    poke64(drv_exp + 32, drv_unknown)
+    poke64(drv_exp + 40, drv_adapt)
+    poke64(drv_exp + 48, dev_count())
+    drv_path_mem()
+    -> vfs_put(drv_path, drv_exp, 64)
+}
+
+fn val_driver_load {
+    drv_path_mem()
+    n = vfs_get(drv_path, drv_exp, 64)
+    when n < 56 { -> 0 }
+    when peek(drv_exp) != 86 { -> 0 }
+    when peek64(drv_exp + 16) != dev_fp() { -> 0 }
+    drv_fp = peek64(drv_exp + 16)
+    drv_bound = peek64(drv_exp + 24)
+    drv_unknown = peek64(drv_exp + 32)
+    drv_adapt = peek64(drv_exp + 40)
+    drv_ready = 1
+    -> 1
+}
+
+fn val_driver_boot {
+    when val_driver_load() {
+        when drv_fp == dev_fp() {
+            drv_ready = 1
+            -> drv_bound
+        }
+    }
+    -> val_driver_adapt()
+}
+
+fn val_driver_status {
+    out dev_count()
+    out drv_bound
+    out drv_unknown
+    out drv_adapt
+    out drv_fp
+}

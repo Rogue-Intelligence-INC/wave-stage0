@@ -122,16 +122,19 @@ fn read_line {
 
 fn do_help {
     out "help ls cd pwd cat mkdir rm cp mv echo\n"
-    out "uname ps top free fate mode gpu boot probe time pid run compile clear exit\n"
+    out "uname ps top free fate mode gpu boot probe time pid run compile store clear exit\n"
+    out "preserve gc organize net ping audio usb disk hw drivers\n"
 }
 
 fn do_ls {
     p = first_arg()
     when p >= line_n {
-        vfs_list(".")
+        arg[0] = 46
+        arg[1] = 0
+        vfs_list_fate(arg)
     } otherwise {
         copy_from(p, arg)
-        vfs_list(arg)
+        vfs_list_fate(arg)
     }
 }
 
@@ -231,6 +234,92 @@ fn do_fate {
 fn do_gpu {
     val_gpu_probe()
     val_gpu_status()
+}
+
+fn do_store {
+    val_store_optimize()
+    val_store_status()
+}
+
+fn do_preserve {
+    when first_arg() >= line_n {
+        out "preserve needs a path\n"
+        -> 0
+    }
+    copy_from(first_arg(), arg)
+    when vfs_preserve(arg, 1) < 0 { out "preserve failed\n" }
+}
+
+fn do_gc {
+    out vfs_gc()
+}
+
+fn do_organize {
+    vfs_organize()
+}
+
+fn do_net {
+    when platform.probe() == 3 {
+        out val_net_ip()
+        out val_net_gw()
+        out peek32(12368)
+        -> 0
+    }
+    out peek32(12364)
+    out peek32(12368)
+    out peek32(12372)
+}
+
+fn do_ping {
+    when platform.probe() == 3 {
+        out val_net_ping(0)
+        -> 0
+    }
+    out "ping needs bare Val\n"
+}
+
+fn do_audio {
+    when platform.probe() == 3 {
+        out val_audio_beep()
+        -> 0
+    }
+    out "audio needs bare Val\n"
+}
+
+fn do_usb {
+    when platform.probe() == 3 {
+        n = val_usb_count()
+        out n
+        i = 0
+        loop {
+            when i >= n { break }
+            out val_usb_class(i)
+            i = i + 1
+        }
+        out val_usb_msc_ready()
+        -> 0
+    }
+    out "usb needs bare Val\n"
+}
+
+fn do_disk {
+    when platform.probe() == 3 {
+        out val_disk_backend()
+        out val_disk_nvme_magic()
+        out val_disk_scan()
+        out val_usb_msc_magic()
+        -> 0
+    }
+    out "disk needs bare Val\n"
+}
+
+fn do_hw {
+    val_hw_list()
+}
+
+fn do_drivers {
+    val_driver_adapt()
+    val_driver_status()
 }
 
 fn do_boot {
@@ -361,6 +450,50 @@ fn dispatch {
     }
     when cmd_is("gpu") {
         do_gpu()
+        -> 0
+    }
+    when cmd_is("store") {
+        do_store()
+        -> 0
+    }
+    when cmd_is("preserve") {
+        do_preserve()
+        -> 0
+    }
+    when cmd_is("gc") {
+        do_gc()
+        -> 0
+    }
+    when cmd_is("organize") {
+        do_organize()
+        -> 0
+    }
+    when cmd_is("net") {
+        do_net()
+        -> 0
+    }
+    when cmd_is("ping") {
+        do_ping()
+        -> 0
+    }
+    when cmd_is("audio") {
+        do_audio()
+        -> 0
+    }
+    when cmd_is("usb") {
+        do_usb()
+        -> 0
+    }
+    when cmd_is("disk") {
+        do_disk()
+        -> 0
+    }
+    when cmd_is("hw") {
+        do_hw()
+        -> 0
+    }
+    when cmd_is("drivers") {
+        do_drivers()
         -> 0
     }
     when cmd_is("boot") {

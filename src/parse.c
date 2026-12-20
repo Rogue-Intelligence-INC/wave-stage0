@@ -92,7 +92,8 @@ static Expr *parse_postfix(Lexer *L, Expr *e) {
 static int is_os_ns(const char *name) {
     return strcmp(name, "platform") == 0 || strcmp(name, "compat") == 0 ||
            strcmp(name, "bridge") == 0 || strcmp(name, "bare") == 0 ||
-           strcmp(name, "fs") == 0 || strcmp(name, "sys") == 0;
+           strcmp(name, "fs") == 0 || strcmp(name, "sys") == 0 ||
+           strcmp(name, "gl") == 0;
 }
 
 static Expr *parse_primary(Lexer *L) {
@@ -472,7 +473,8 @@ static int is_lang_head(Lexer *L) {
            is_kw(L, "render") || is_kw(L, "save") || is_kw(L, "pixel") ||
            is_kw(L, "event") || is_kw(L, "gradient") || is_kw(L, "ui") ||
            is_kw(L, "platform") || is_kw(L, "compat") || is_kw(L, "bridge") ||
-           is_kw(L, "bare") || is_kw(L, "fs") || is_kw(L, "sys");
+           is_kw(L, "bare") || is_kw(L, "fs") || is_kw(L, "sys") ||
+           is_kw(L, "gl");
 }
 
 static void parse_call_args(Lexer *L, Stmt *s, int line, int names_as_str) {

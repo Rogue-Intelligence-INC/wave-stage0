@@ -96,5 +96,11 @@
 #define LANG_OP_SYS_RUN        98
 #define LANG_OP_SYS_PID        99
 #define LANG_OP_SYS_COMPILE    100
+#define LANG_OP_GL_INIT        110
+#define LANG_OP_GL_CLEAR       111
+#define LANG_OP_GL_VIEWPORT    112
+#define LANG_OP_GL_RECT        113
+#define LANG_OP_GL_PRESENT     114
+#define LANG_OP_GL_READY       115
 
 #endif

@@ -133,6 +133,12 @@ static int lang_op(const char *sys) {
     if (strcmp(sys, "sys.run") == 0) return LANG_OP_SYS_RUN;
     if (strcmp(sys, "sys.pid") == 0) return LANG_OP_SYS_PID;
     if (strcmp(sys, "sys.compile") == 0) return LANG_OP_SYS_COMPILE;
+    if (strcmp(sys, "gl.init") == 0) return LANG_OP_GL_INIT;
+    if (strcmp(sys, "gl.clear") == 0) return LANG_OP_GL_CLEAR;
+    if (strcmp(sys, "gl.viewport") == 0) return LANG_OP_GL_VIEWPORT;
+    if (strcmp(sys, "gl.rect") == 0) return LANG_OP_GL_RECT;
+    if (strcmp(sys, "gl.present") == 0) return LANG_OP_GL_PRESENT;
+    if (strcmp(sys, "gl.ready") == 0) return LANG_OP_GL_READY;
     return 0;
 }
 

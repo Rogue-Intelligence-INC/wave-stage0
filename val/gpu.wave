@@ -1,15 +1,74 @@
-# Val GPU. Probe the device through the Wave GPU path.
+# Val GPU. Driver interface, compute backend, OpenGL display, Fate adapt.
 
 val_gpu_ok = 0
 
+fn val_gpu_adapt {
+    when gpu.ready() {
+        when gpu.vram() == 0 {
+            fate.field(1000, fate.e(), 800)
+        }
+        when gpu.vram() >= 67108864 {
+            fate.field(1000, fate.e(), 800)
+        }
+        when gpu.vram() >= 8388608 {
+            when gpu.vram() < 67108864 {
+                fate.field(700, fate.e(), fate.r())
+            }
+        }
+        when gpu.vram() < 8388608 {
+            when gpu.vram() > 0 {
+                fate.field(400, 500, fate.r())
+            }
+        }
+    } otherwise {
+        when gpu.gl() {
+            fate.field(500, fate.e(), 600)
+        } otherwise {
+            fate.field(400, fate.e(), fate.r())
+        }
+    }
+}
+
+buf val_fa 2048
+buf val_fb 2048
+buf val_fc 2048
+
 fn val_gpu_probe {
+    gpu.probe()
     gpu on
+    gl.init
+    i = 0
+    loop {
+        when i >= 256 { break }
+        poke64(val_fa + i * 8, i)
+        i = i + 1
+    }
+    i = 0
+    loop {
+        when i >= 256 { break }
+        poke64(val_fb + i * 8, i * 2)
+        i = i + 1
+    }
+    i = 0
+    loop {
+        when i >= 256 { break }
+        poke64(val_fc + i * 8, peek64(val_fa + i * 8) + peek64(val_fb + i * 8))
+        i = i + 1
+    }
     gpu.rule orbital entropy op add size 64
     val_gpu_ok = gpu.used()
+    val_gpu_adapt()
     -> val_gpu_ok
 }
 
 fn val_gpu_status {
+    out gpu.ready()
+    out gpu.backend()
+    out gpu.vendor()
+    out gpu.device()
+    out gpu.vram()
+    out gpu.display()
+    out gpu.gl()
     out val_gpu_ok
     out gpu.used()
     out gpu.last()

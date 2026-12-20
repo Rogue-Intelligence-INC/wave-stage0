@@ -1,0 +1,33 @@
+buf a 2048
+buf b 2048
+buf c 2048
+i = 0
+loop {
+    when i >= 256 { break }
+    poke64(a + i * 8, i)
+    i = i + 1
+}
+i = 0
+loop {
+    when i >= 256 { break }
+    poke64(b + i * 8, i * 2)
+    i = i + 1
+}
+i = 0
+loop {
+    when i >= 256 { break }
+    poke64(c + i * 8, peek64(a + i * 8) + peek64(b + i * 8))
+    i = i + 1
+}
+out peek64(c)
+out peek64(c + 8)
+out peek64(c + 2040)
+s = 0
+i = 0
+loop {
+    when i >= 256 { break }
+    s = s + peek64(a + i * 8)
+    i = i + 1
+}
+out s
+out gpu.used()

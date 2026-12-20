@@ -1,10 +1,13 @@
-# Val processes. fork, exec, and wait are Wave syscalls.
+# Val processes. Hosted Val uses Linux fork/exec. Bare Val runs Wave files in the kernel.
 
 fn vps_pid {
     -> syscall.getpid()
 }
 
 fn vps_run path {
+    when platform.probe() == 3 {
+        -> syscall.exec2("wave", path)
+    }
     pid = syscall.fork()
     when pid < 0 { -> 1 }
     when pid == 0 {
@@ -15,6 +18,9 @@ fn vps_run path {
 }
 
 fn vps_compile src dst {
+    when platform.probe() == 3 {
+        -> syscall.exec4("wave0", src, "-o", dst)
+    }
     pid = syscall.fork()
     when pid < 0 { -> 1 }
     when pid == 0 {

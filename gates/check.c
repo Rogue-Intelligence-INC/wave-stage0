@@ -291,6 +291,7 @@ static int stage0(void) {
         {"nest", "gates/nest.wave", "110\n"},
         {"gpu", "tests/gpu_rule.wave", "0\n3\n765\n1\n32640\n1\n5625216\n1\n"},
         {"gbuf", "tests/gpu_buf.wave", "0\n3\n765\n32640\n5559680\n1\n"},
+        {"gpuloop", "tests/gpu_loop.wave", "0\n3\n765\n32640\n1\n"},
         {"fateloop", "tests/fate_loop.wave", "496\ntick\ncollapsed\n"},
         {"fateoff", "tests/fate_off_loop.wave", "28\n0\n0\n"},
         {"tile", "tests/tile_alloc.wave", "65\n4\nused\n0\n"},
@@ -299,6 +300,7 @@ static int stage0(void) {
         {"db", "tests/lang_db.wave", "7\n2\n0\n1\n1\n"},
         {"pipe", "tests/lang_pipe.wave", "202\n"},
         {"draw", "tests/lang_draw.wave", "255\n128\n64\n"},
+        {"gl", "tests/gl_rect.wave", "255\n0\n1\n1\n"},
         {"gui", "tests/lang_gui.wave", "32\n32\n3447003\n"},
         {"keep", "tests/lang_keep.wave", "hit\ndone\n"},
         {"os", "tests/os_probe.wave", "1\n15\n15\ntime\nfreq\n"},
@@ -450,7 +452,7 @@ static int stage0(void) {
         int n = 0;
         DWORD rc = 1;
         char detail[256];
-        run_wsl("rm -f out/val_fate.mem; chmod +x wave; ./wave out/val_boot.wave", got, OUTCAP, &n, &rc);
+        run_wsl("rm -f out/val_fate.mem out/val.vol out/val_store.mem; chmod +x wave; ./wave out/val_boot.wave", got, OUTCAP, &n, &rc);
         snprintf(detail, sizeof(detail), "first got=%s", got);
         report(n == 2 && memcmp(got, "1\n", 2) == 0, "valboot", detail);
         run_wave("out/val_boot.wave", got, OUTCAP, &n, &rc);
@@ -503,9 +505,11 @@ static int stage_static(void) {
         {"nest", "gates/nest.wave", "110\n"},
         {"gpu", "tests/gpu_rule.wave", "0\n3\n765\n1\n32640\n1\n5625216\n1\n"},
         {"gbuf", "tests/gpu_buf.wave", "0\n3\n765\n32640\n5559680\n1\n"},
+        {"gpuloop", "tests/gpu_loop.wave", "0\n3\n765\n32640\n1\n"},
         {"tile", "tests/tile_alloc.wave", "65\n4\nused\n0\n"},
         {"pipe", "tests/lang_static_pipe.wave", "202\n"},
         {"draw", "tests/lang_static_draw.wave", "77\n1\n"},
+        {"gl", "tests/gl_rect.wave", "255\n0\n1\n1\n"},
         {"os", "tests/os_static.wave", "1\n15\n"},
         {"shadow", "tests/reg_shadow.wave", "11\n100\n15\n100\n105\n"},
         {"intmin", "tests/reg_intmin.wave", "-9223372036854775808\n"},

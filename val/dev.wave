@@ -1,0 +1,102 @@
+# Val device inventory. Bare kernel publishes every PCI and platform device.
+# Hosted Val reports the bridge devices it can actually see.
+
+buf dev_line 96
+
+fn dev_count {
+    when platform.probe() == 3 { -> peek32(12804) }
+    -> 4
+}
+
+fn dev_bound {
+    when platform.probe() == 3 { -> peek32(12808) }
+    n = 0
+    when gpu.ready() { n = n + 1 }
+    when gpu.gl() { n = n + 1 }
+    -> n + 2
+}
+
+fn dev_fp {
+    when platform.probe() == 3 { -> peek32(12812) }
+    -> platform.probe() * 33 + gpu.vendor() + gpu.device()
+}
+
+fn dev_rec i {
+    -> 12832 + i * 32
+}
+
+fn dev_hex8 v {
+    hi = v / 16
+    lo = v - hi * 16
+    when hi < 10 { putchar(48 + hi) }
+    otherwise { putchar(87 + hi) }
+    when lo < 10 { putchar(48 + lo) }
+    otherwise { putchar(87 + lo) }
+}
+
+fn dev_hex16 v {
+    dev_hex8(v / 256)
+    dev_hex8(v - (v / 256) * 256)
+}
+
+fn dev_num n {
+    when n < 0 {
+        putchar(45)
+        n = 0 - n
+    }
+    when n >= 10 { dev_num(n / 10) }
+    putchar(48 + n - (n / 10) * 10)
+}
+
+fn dev_print_one i {
+    rec = dev_rec(i)
+    loc = peek32(rec)
+    ids = peek32(rec + 4)
+    cls = peek32(rec + 8)
+    bus = loc / 65536
+    slot = (loc - bus * 65536) / 256
+    func = loc - bus * 65536 - slot * 256
+    vendor = ids - (ids / 65536) * 65536
+    device = ids / 65536
+    base = cls / 16777216
+    sub = (cls / 65536) - base * 256
+    dev_hex8(bus)
+    emit ":"
+    dev_hex8(slot)
+    emit "."
+    dev_hex8(func)
+    emit " "
+    dev_hex16(vendor)
+    emit ":"
+    dev_hex16(device)
+    emit " "
+    dev_hex8(base)
+    dev_hex8(sub)
+    emit " drv "
+    dev_num(peek32(rec + 16))
+    emit " bind "
+    dev_num(peek32(rec + 20))
+    putchar(10)
+}
+
+fn val_hw_list {
+    when platform.probe() != 3 {
+        out "hosted bridge"
+        out platform.probe()
+        out gpu.vendor()
+        out gpu.device()
+        out gpu.backend()
+        out gpu.display()
+        -> 0
+    }
+    n = peek32(12804)
+    out n
+    out peek32(12808)
+    i = 0
+    loop {
+        when i >= n { break }
+        dev_print_one(i)
+        i = i + 1
+    }
+    -> n
+}

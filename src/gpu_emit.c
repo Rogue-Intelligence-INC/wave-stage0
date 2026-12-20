@@ -66,8 +66,21 @@ static void tag_int(Ctx *C, int dyn) {
 void emit_gpu_boot(Ctx *C, Field field) {
     int milles = (int)(field.i * 1000.0 + 0.5);
     store_slot_imm(C, GPU_SLOT_FIELD, (uint64_t)milles);
-    store_slot_imm(C, GPU_SLOT_ON, 0);
+    store_slot_imm(C, GPU_SLOT_ON, 1);
     store_slot_imm(C, GPU_SLOT_USED, 0);
+    store_slot_imm(C, GPU_SLOT_FWUSED, 0);
+    store_slot_imm(C, GPU_SLOT_OP, GPU_OP_PROBE);
+    load_slot_rax(C, GPU_SLOT_DISPATCH);
+    e8(C, 0x48); e8(C, 0x85); e8(C, 0xc0);
+    e8(C, 0x0f); e8(C, 0x84); size_t miss = here(C); e32(C, 0);
+    e8(C, 0x48); e8(C, 0x89); e8(C, 0xe3);
+    e8(C, 0x48); e8(C, 0x83); e8(C, 0xe4); e8(C, 0xf0);
+    e8(C, 0x53);
+    e8(C, 0x48); e8(C, 0x83); e8(C, 0xec); e8(C, 0x08);
+    e8(C, 0xff); e8(C, 0xd0);
+    e8(C, 0x48); e8(C, 0x83); e8(C, 0xc4); e8(C, 0x08);
+    e8(C, 0x5c);
+    patch32(C, miss, (uint32_t)(here(C) - (miss + 4)));
 }
 
 int emit_gpu_eval(Ctx *C, Op *o, int dyn, GpuEvalFn eval) {
@@ -128,12 +141,64 @@ int emit_gpu_eval(Ctx *C, Op *o, int dyn, GpuEvalFn eval) {
         tag_int(C, dyn);
         return 1;
     }
+    if (strcmp(o->sys, "gpu.ready") == 0) {
+        load_slot_rax(C, GPU_SLOT_DEVREADY);
+        tag_int(C, dyn);
+        return 1;
+    }
+    if (strcmp(o->sys, "gpu.backend") == 0) {
+        load_slot_rax(C, GPU_SLOT_BACKEND);
+        tag_int(C, dyn);
+        return 1;
+    }
+    if (strcmp(o->sys, "gpu.vendor") == 0) {
+        load_slot_rax(C, GPU_SLOT_VENDOR);
+        tag_int(C, dyn);
+        return 1;
+    }
+    if (strcmp(o->sys, "gpu.device") == 0) {
+        load_slot_rax(C, GPU_SLOT_DEVICE);
+        tag_int(C, dyn);
+        return 1;
+    }
+    if (strcmp(o->sys, "gpu.vram") == 0) {
+        load_slot_rax(C, GPU_SLOT_VRAM);
+        tag_int(C, dyn);
+        return 1;
+    }
+    if (strcmp(o->sys, "gpu.units") == 0) {
+        load_slot_rax(C, GPU_SLOT_UNITS);
+        tag_int(C, dyn);
+        return 1;
+    }
+    if (strcmp(o->sys, "gpu.display") == 0) {
+        load_slot_rax(C, GPU_SLOT_DISPLAY);
+        tag_int(C, dyn);
+        return 1;
+    }
+    if (strcmp(o->sys, "gpu.caps") == 0) {
+        load_slot_rax(C, GPU_SLOT_CAPS);
+        tag_int(C, dyn);
+        return 1;
+    }
+    if (strcmp(o->sys, "gpu.gl") == 0) {
+        load_slot_rax(C, GPU_SLOT_GLREADY);
+        tag_int(C, dyn);
+        return 1;
+    }
     return 0;
 }
 
 int emit_gpu_effect(Ctx *C, Op *o, int dyn, GpuEvalFn eval) {
     if (!o || o->kind != OP_EFFECT) return 0;
     if (emit_gpu_eval(C, o, dyn, eval)) return 1;
+    if (strcmp(o->sys, "gpu.probe") == 0) {
+        store_slot_imm(C, GPU_SLOT_OP, GPU_OP_PROBE);
+        call_dispatch(C);
+        load_slot_rax(C, GPU_SLOT_DEVREADY);
+        tag_int(C, dyn);
+        return 1;
+    }
     if (strcmp(o->sys, "gpu_on") == 0) {
         store_slot_imm(C, GPU_SLOT_ON, 1);
         return 1;

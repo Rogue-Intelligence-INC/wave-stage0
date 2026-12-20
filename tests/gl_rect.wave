@@ -1,0 +1,8 @@
+gl.init 32 32
+gl.clear 0
+gl.rect 0 0 8 8 255
+gl.present
+out draw.get(0, 0)
+out draw.get(8, 0)
+out gl.ready()
+out gpu.gl()

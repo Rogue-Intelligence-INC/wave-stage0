@@ -2,7 +2,7 @@
 
 Wave 是把组合规则转译为机器行为的语言。程序写意图与规则组合，编译器经 `lex/parse -> rewrite (9 个基础算子 + 框) -> derive (统一场选路 + x86-64 代码生成) -> emit` 直接产出二进制 **Wave 文件（v4）**（以及独立可运行的 `--elf`）。
 
-当前仓库是可运行的 Wave Stage 0 实现：动态 Fate 版本、静态整数版本、GPU、Tile 四池内存、数据库、管道、图形、本机操作系统桥，以及用 Wave 写的命令行系统（`system/cli.wave`）与 Val OS（`val/`，含 Fate 引导、GPU 探测与适应循环）。规格见 [`SPEC.md`](SPEC.md)，手册见 [`docs/handbook.md`](docs/handbook.md)。
+当前仓库是可运行的 Wave Stage 0 实现：动态 Fate 版本、静态整数版本、GPU、Tile 四池内存、数据库、管道、图形、本机操作系统桥，以及用 Wave 写的命令行系统（`system/cli.wave`）与 Val OS（`val/`）。Val OS 是自己的系统：宿主使用 VALVOL2 卷，裸机由 BIOS 引导到空白虚拟机，网络、USB、提示音和附属磁盘由 Wave 驱动完成。当前入口是命令行。规格见 [`SPEC.md`](SPEC.md)，手册见 [`docs/handbook.md`](docs/handbook.md)。
 
 原始参考实现仍在 `Wave`、`wave-c`、`wave-bin`、`wave-asm`。本仓库不改那些树。
 
@@ -25,9 +25,10 @@ Wave 是把组合规则转译为机器行为的语言。程序写意图与规则
 
 ```
 zig cc -std=c11 -O2 -o wave0.exe src/main.c src/lex.c src/parse.c src/rewrite.c src/derive.c src/derive_s.c src/gpu_emit.c src/fate_emit.c src/tile_emit.c src/lang_emit.c src/runtime.c src/emit.c
-zig cc -target x86_64-linux-musl -static -fPIE -pie -std=c11 -O2 -o wave src/load.c src/lang_rt.c
+zig cc -target x86_64-linux-musl -static -fPIE -pie -std=c11 -O2 -o wave src/load.c src/lang_rt.c src/gpu_drv.c
 zig cc -target x86_64-linux-musl -static -fPIE -pie -std=c11 -O2 -o wave0 src/main.c src/lex.c src/parse.c src/rewrite.c src/derive.c src/derive_s.c src/gpu_emit.c src/fate_emit.c src/tile_emit.c src/lang_emit.c src/runtime.c src/emit.c
-zig cc -std=c11 -O2 -o wave_gpu.exe src/wave_gpu.c
+zig cc -std=c11 -O2 -o wave_gpu.exe src/wave_gpu.c src/gpu_cuda.c
+zig cc -std=c11 -O2 -o wave_gpud.exe src/wave_gpud.c src/gpu_cuda.c -lws2_32
 zig cc -std=c11 -O2 -o wave_os.exe src/wave_os.c -luser32 -lgdi32
 ```
 
@@ -63,7 +64,7 @@ bridge.read()
 fate.observe()
 ```
 
-GPU 加速对两个版本都有效。程序里写 `gpu on`，装载器通过 `wave_gpu.exe` 把规则任务送到本机 GPU。
+GPU 加速对两个版本都有效，并且从启动开始作用于框架本身。底座发布驱动接口：探测、能力、计算提交、OpenGL 显示。程序启动时 GPU 默认打开。无依赖的 `buf` 循环、Fate 观测、帧缓冲清屏和 Val 引导里的向量运算都进入当前计算后端。`gpu.probe()` 选择 CUDA 或通用计算后端，`gl.init` 绑定软件 OpenGL。有依赖的循环仍走 CPU。`gpu.used()` 只在设备真正算完时为 1。
 
 在 WSL 中运行：
 
@@ -73,6 +74,16 @@ GPU 加速对两个版本都有效。程序里写 `gpu on`，装载器通过 `wa
 ./wave out/val.wave
 ./out/program.elf
 ```
+
+宿主上的 Val 使用自己的卷 `out/val.vol`，格式是 VALVOL2 Fate 容器。裸机启动会枚举全部设备，并用 AHCI、NVMe、xHCI、e1000 这类公开通用接口绑定驱动，再由 Fate 记录和适应。`val/hw.wave` 提供 PCI、MMIO、端口和物理内存访问；`val/net.wave`、`val/usb.wave`、`val/audio.wave`、`val/disk.wave` 用命名状态函数和十六进制地址完成以太网、USB、提示音和附属磁盘。C 只保留编译器、装载器、BIOS 引导、启动盘读写和 `syscall.hw` 机器搬运。当前系统是命令行，登录和 shell 走串口。
+
+裸机 Val 镜像：
+
+```
+qemu-system-x86_64 -drive file=out/valos.img,format=raw,if=ide -boot c -m 128 -vga std -serial stdio
+```
+
+裸机内核优先用 ATA 持久化同一份 VALVOL2 卷，没有 ATA 时改走 AHCI 或 NVMe。文件是 Fate 容器，放置和冷热介质由 Fate 调度，并经多轮优化改进。登录后可以 `run`、`compile`、`ping`、`usb`、`disk` 和 `audio`。
 
 ## 文档
 
@@ -113,9 +124,9 @@ wave0.exe wavec.wave -o out/boot_c0.wave
 
 ## 当前范围与后续路线
 
-- **已落地**：完整 Stage 0 语言与动态/静态编译器、独立 `--elf`、本机操作系统桥、`system/cli.wave`、Wave 写的 Val OS 命令行与 Fate 引导，以及整数子集自举不动点 `B1 == B2`。
+- **已落地**：完整 Stage 0 语言与动态/静态编译器、独立 `--elf`、本机操作系统桥、`system/cli.wave`、Wave 写的 Val OS 命令行与 Fate 引导、VALVOL2 自有卷、QEMU 裸机 BIOS 引导、Wave 写的网络/USB/音频/附属磁盘驱动、底座常驻 GPU 会话，以及整数子集自举不动点 `B1 == B2`。
 - **已知限制 / 下一阶段**：
   - `wavec.wave` 当前覆盖整数子集，尚未覆盖浮点/字符串值/数组/对象等完整动态语言特性（Stage 2 目标）。
   - `--pe` / `--macho` 导出目前为实验性格式导出（生成代码仍为 Linux x86-64 syscall，尚未做跨平台 ABI/入口适配）。
   - 统一场参数 `e` / `r` 的独立代码路径选路与并行组合子 `A | B` 的语法与并行推导留待后续阶段。
-  - GUI 与裸机 VBE 不在本阶段范围内。
+  - GUI 桌面不在本阶段范围内。裸机镜像可在 QEMU 中从 BIOS 启动，并设置 VBE。

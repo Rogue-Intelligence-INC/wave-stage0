@@ -3,6 +3,7 @@
 #include "lang.h"
 #include "tile.h"
 #include "os.h"
+#include "gpu.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -57,12 +58,12 @@ static void copy_wave_str(uint64_t off, char *dst, int cap);
 static uint64_t os_now_ticks(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+    return (uint64_t)ts.tv_sec * 1000ull + (uint64_t)ts.tv_nsec / 1000000ull;
 }
 
 static void os_refresh_time(void) {
     wr32(OS_TIME_TICKS, (uint32_t)os_now_ticks());
-    if (rd32(OS_TIME_FREQ) == 0) wr32(OS_TIME_FREQ, 1000000000u);
+    if (rd32(OS_TIME_FREQ) == 0) wr32(OS_TIME_FREQ, 1000u);
 }
 
 static void os_publish_fb(void) {
@@ -482,6 +483,10 @@ static double arg_num(int i) {
     return (double)(int64_t)pay;
 }
 
+static int gpu_fw_pixfill(uint64_t off, uint32_t n, uint32_t color);
+static void gl_fill_rect(int x, int y, int w, int h, uint32_t color);
+static void gl_fill_fb(uint32_t color);
+
 static void ensure_fb(int w, int h) {
     uint64_t base, bytes;
     if (rd32(OS_DISPLAY_READY) && rd32(OS_DISPLAY_FB) && w < 1 && h < 1) {
@@ -501,10 +506,11 @@ static void ensure_fb(int w, int h) {
     bytes = (uint64_t)w * (uint64_t)h * 4;
     base = tile_alloc(bytes);
     if (!base) return;
-    memset(M + base, 0, (size_t)bytes);
     *slot(LANG_SLOT_FB_W) = (uint64_t)w;
     *slot(LANG_SLOT_FB_H) = (uint64_t)h;
     *slot(LANG_SLOT_FB_BASE) = base;
+    if (!gpu_fw_pixfill(base, (uint32_t)w * (uint32_t)h, 0))
+        memset(M + base, 0, (size_t)bytes);
     os_publish_fb();
 }
 
@@ -550,6 +556,11 @@ static uint32_t get_px(int x, int y) {
 static void raster_rect(int x, int y, int w, int h, uint32_t color) {
     int r, c;
     ensure_fb((int)*slot(LANG_SLOT_FB_W), (int)*slot(LANG_SLOT_FB_H));
+    if (fb_base() && fb_pitch() == (uint32_t)fb_w() * 4u && w > 0 && h > 0 &&
+        x >= 0 && y >= 0 && x + w <= fb_w() && y + h <= fb_h()) {
+        gl_fill_rect(x, y, w, h, color);
+        return;
+    }
     for (r = 0; r < h; r++) {
         for (c = 0; c < w; c++) put_px(x + c, y + r, color);
     }
@@ -788,6 +799,92 @@ static void gui_render(void) {
     }
 }
 
+static int g_gl_ready;
+static int g_gl_vx, g_gl_vy, g_gl_vw, g_gl_vh;
+
+static uint64_t *gpu_slot_lang(int off) {
+    return (uint64_t *)(M + WAVE_GPU_OFF + off);
+}
+
+static void gl_publish(void) {
+    *gpu_slot_lang(GPU_SLOT_GLREADY) = (uint64_t)g_gl_ready;
+    if (g_gl_ready) {
+        *gpu_slot_lang(GPU_SLOT_DISPLAY) = GPU_DISPLAY_GL;
+        *gpu_slot_lang(GPU_SLOT_CAPS) = *gpu_slot_lang(GPU_SLOT_CAPS) | GPU_CAP_DISPLAY | GPU_CAP_GL;
+    }
+}
+
+static void gl_present_fb(void) {
+    ensure_fb((int)*slot(LANG_SLOT_FB_W), (int)*slot(LANG_SLOT_FB_H));
+    os_publish_fb();
+}
+
+static void gpu_fw_call(void) {
+    uint64_t fn = *gpu_slot_lang(GPU_SLOT_DISPATCH);
+    if (fn) ((void (*)(void))(uintptr_t)fn)();
+}
+
+static int gpu_fw_pixfill(uint64_t off, uint32_t n, uint32_t color) {
+    uint64_t used, result, on, fw;
+    uint32_t done = 0;
+    if (!n || !*gpu_slot_lang(GPU_SLOT_DISPATCH)) return 0;
+    used = *gpu_slot_lang(GPU_SLOT_USED);
+    result = *gpu_slot_lang(GPU_SLOT_RESULT);
+    on = *gpu_slot_lang(GPU_SLOT_ON);
+    fw = *gpu_slot_lang(GPU_SLOT_FWUSED);
+    *gpu_slot_lang(GPU_SLOT_ON) = 1;
+    while (done < n) {
+        uint32_t chunk = n - done;
+        if (chunk > 65536u) chunk = 65536u;
+        *gpu_slot_lang(GPU_SLOT_OP) = GPU_OP_PIXFILL;
+        *gpu_slot_lang(GPU_SLOT_A) = off + (uint64_t)done * 4u;
+        *gpu_slot_lang(GPU_SLOT_N) = chunk;
+        *gpu_slot_lang(GPU_SLOT_START) = color;
+        gpu_fw_call();
+        if (*gpu_slot_lang(GPU_SLOT_USED)) fw = 1;
+        done += chunk;
+    }
+    *gpu_slot_lang(GPU_SLOT_USED) = used;
+    *gpu_slot_lang(GPU_SLOT_RESULT) = result;
+    *gpu_slot_lang(GPU_SLOT_ON) = on;
+    *gpu_slot_lang(GPU_SLOT_FWUSED) = fw;
+    return 1;
+}
+
+static void gl_fill_fb(uint32_t color) {
+    uint64_t base = fb_base();
+    uint32_t n = (uint32_t)fb_w() * (uint32_t)fb_h();
+    if (base && n && gpu_fw_pixfill(base, n, color)) return;
+    {
+        int x, y;
+        for (y = 0; y < fb_h(); y++) {
+            for (x = 0; x < fb_w(); x++) put_px(x, y, color);
+        }
+    }
+}
+
+static void gl_fill_rect(int x, int y, int w, int h, uint32_t color) {
+    int r;
+    uint64_t base = fb_base();
+    uint32_t pitch = fb_pitch();
+    if (base && pitch == (uint32_t)fb_w() * 4u && w > 0 && h > 0) {
+        for (r = 0; r < h; r++) {
+            int py = y + r;
+            int c;
+            if (py < 0 || py >= fb_h() || x < 0 || x + w > fb_w()) {
+                for (c = 0; c < w; c++) put_px(x + c, py, color);
+            } else {
+                gpu_fw_pixfill(base + (uint64_t)py * pitch + (uint64_t)x * 4u, (uint32_t)w, color);
+            }
+        }
+        return;
+    }
+    for (r = 0; r < h; r++) {
+        int c;
+        for (c = 0; c < w; c++) put_px(x + c, y + r, color);
+    }
+}
+
 uint64_t wave_lang_dispatch(void) {
     uint64_t op = *slot(LANG_SLOT_OP);
     int nargs = (int)*slot(LANG_SLOT_NARGS);
@@ -939,7 +1036,52 @@ uint64_t wave_lang_dispatch(void) {
     if (op == LANG_OP_DRAW_RENDER) {
         ensure_fb((int)*slot(LANG_SLOT_FB_W), (int)*slot(LANG_SLOT_FB_H));
         gui_render();
+        if (g_gl_ready) gl_present_fb();
         return 0;
+    }
+    if (op == LANG_OP_GL_INIT) {
+        int w = nargs > 0 ? (int)arg_int(0) : 64;
+        int h = nargs > 1 ? (int)arg_int(1) : 64;
+        ensure_fb(w, h);
+        g_gl_ready = 1;
+        g_gl_vx = 0;
+        g_gl_vy = 0;
+        g_gl_vw = fb_w();
+        g_gl_vh = fb_h();
+        gl_publish();
+        gl_present_fb();
+        set_result(1, TY_INT);
+        return 1;
+    }
+    if (op == LANG_OP_GL_CLEAR) {
+        uint32_t color = nargs > 0 ? (uint32_t)arg_int(0) : 0;
+        ensure_fb((int)*slot(LANG_SLOT_FB_W), (int)*slot(LANG_SLOT_FB_H));
+        gl_fill_fb(color);
+        return 0;
+    }
+    if (op == LANG_OP_GL_VIEWPORT) {
+        g_gl_vx = nargs > 0 ? (int)arg_int(0) : 0;
+        g_gl_vy = nargs > 1 ? (int)arg_int(1) : 0;
+        g_gl_vw = nargs > 2 ? (int)arg_int(2) : fb_w();
+        g_gl_vh = nargs > 3 ? (int)arg_int(3) : fb_h();
+        return 0;
+    }
+    if (op == LANG_OP_GL_RECT) {
+        int x = nargs > 0 ? (int)arg_int(0) : 0;
+        int y = nargs > 1 ? (int)arg_int(1) : 0;
+        int w = nargs > 2 ? (int)arg_int(2) : 0;
+        int h = nargs > 3 ? (int)arg_int(3) : 0;
+        uint32_t color = nargs > 4 ? (uint32_t)arg_int(4) : 255;
+        raster_rect(g_gl_vx + x, g_gl_vy + y, w, h, color);
+        return 0;
+    }
+    if (op == LANG_OP_GL_PRESENT) {
+        gl_present_fb();
+        return 0;
+    }
+    if (op == LANG_OP_GL_READY) {
+        set_result((uint64_t)g_gl_ready, TY_INT);
+        return (uint64_t)g_gl_ready;
     }
     if (op == LANG_OP_DRAW_SAVE) {
         path_from_arg(0, path, sizeof(path));
@@ -1129,7 +1271,7 @@ uint64_t wave_lang_dispatch(void) {
         uint64_t start, target, freq;
         start = os_now_ticks();
         freq = rd32(OS_TIME_FREQ);
-        if (freq < 60) freq = 1000000000ull;
+        if (freq < 60) freq = 1000ull;
         target = start + freq / 60;
         while (os_now_ticks() < target) os_refresh_time();
         return 0;

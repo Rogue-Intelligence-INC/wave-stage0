@@ -506,6 +506,17 @@ static void emit_effect(Ctx *C, Op *o) {
         emit_syscall3(C, 2);
         return;
     }
+    if (strcmp(o->sys, "lseek") == 0) {
+        if (o->nargs < 3) die("syscall.lseek needs 3 args");
+        emit_eval(C, o->args[0]);
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0xc7);
+        emit_eval(C, o->args[1]);
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0xc6);
+        emit_eval(C, o->args[2]);
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0xc2);
+        emit_syscall3(C, 8);
+        return;
+    }
     if (strcmp(o->sys, "close") == 0) {
         emit_eval(C, o->args[0]);
         e8(C, 0x48); e8(C, 0x89); e8(C, 0xc7);
@@ -608,6 +619,58 @@ static void emit_effect(Ctx *C, Op *o) {
     }
     if (strcmp(o->sys, "exec4") == 0) {
         emit_execve(C, o, 4);
+        return;
+    }
+    if (strcmp(o->sys, "gc") == 0) {
+        emit_syscall3(C, 90);
+        return;
+    }
+    if (strcmp(o->sys, "setuser") == 0) {
+        if (o->nargs < 1) die("syscall.setuser needs a uid");
+        emit_eval(C, o->args[0]);
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0xc7);
+        emit_syscall3(C, 91);
+        return;
+    }
+    if (strcmp(o->sys, "preserve") == 0) {
+        if (o->nargs < 2) die("syscall.preserve needs path and flag");
+        emit_path_rdi(C, o->args[0]);
+        e8(C, 0x57);
+        emit_eval(C, o->args[1]);
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0xc6);
+        e8(C, 0x5f);
+        emit_syscall3(C, 92);
+        return;
+    }
+    if (strcmp(o->sys, "net") == 0 || strcmp(o->sys, "usb") == 0 || strcmp(o->sys, "disk") == 0) {
+        int nr = o->sys[0] == 'n' ? 93 : (o->sys[0] == 'u' ? 95 : 96);
+        if (o->nargs < 2) die("syscall.%s needs 2 args", o->sys);
+        emit_eval(C, o->args[0]);
+        e8(C, 0x50);
+        emit_eval(C, o->args[1]);
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0xc6);
+        e8(C, 0x5f);
+        emit_syscall3(C, nr);
+        return;
+    }
+    if (strcmp(o->sys, "audio") == 0) {
+        if (o->nargs < 1) die("syscall.audio needs 1 arg");
+        emit_eval(C, o->args[0]);
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0xc7);
+        emit_syscall3(C, 94);
+        return;
+    }
+    if (strcmp(o->sys, "hw") == 0) {
+        if (o->nargs < 3) die("syscall.hw needs 3 args");
+        emit_eval(C, o->args[0]);
+        e8(C, 0x50);
+        emit_eval(C, o->args[1]);
+        e8(C, 0x50);
+        emit_eval(C, o->args[2]);
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0xc2);
+        e8(C, 0x5e);
+        e8(C, 0x5f);
+        emit_syscall3(C, 97);
         return;
     }
     die("unknown effect %s", o->sys);

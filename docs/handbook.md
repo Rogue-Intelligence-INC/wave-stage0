@@ -31,9 +31,10 @@ Wave 源码
 
 ```
 zig cc -std=c11 -O2 -o wave0.exe src/main.c src/lex.c src/parse.c src/rewrite.c src/derive.c src/derive_s.c src/gpu_emit.c src/fate_emit.c src/tile_emit.c src/lang_emit.c src/runtime.c src/emit.c
-zig cc -target x86_64-linux-musl -static -fPIE -pie -std=c11 -O2 -o wave src/load.c src/lang_rt.c
+zig cc -target x86_64-linux-musl -static -fPIE -pie -std=c11 -O2 -o wave src/load.c src/lang_rt.c src/gpu_drv.c
 zig cc -target x86_64-linux-musl -static -fPIE -pie -std=c11 -O2 -o wave0 src/main.c src/lex.c src/parse.c src/rewrite.c src/derive.c src/derive_s.c src/gpu_emit.c src/fate_emit.c src/tile_emit.c src/lang_emit.c src/runtime.c src/emit.c
-zig cc -std=c11 -O2 -o wave_gpu.exe src/wave_gpu.c
+zig cc -std=c11 -O2 -o wave_gpu.exe src/wave_gpu.c src/gpu_cuda.c
+zig cc -std=c11 -O2 -o wave_gpud.exe src/wave_gpud.c src/gpu_cuda.c -lws2_32
 ```
 
 ```
@@ -178,7 +179,7 @@ out gpu.c0()
 out gpu.used()
 ```
 
-也可以对 `buf` 做 `gpu.fill` / `gpu.add` / `gpu.mul` / `gpu.sub` / `gpu.sum` / `gpu.dot`。GPU 不可用时走 CPU，结果相同，`gpu.used()` 为 0。
+也可以对 `buf` 做 `gpu.fill` / `gpu.add` / `gpu.mul` / `gpu.sub` / `gpu.sum` / `gpu.dot`。启动时 GPU 默认打开，`gpu.probe()` 选择 CUDA 或通用计算后端。无依赖且长度至少 64 的 `buf` 循环会降成同样的计算任务。显示走 `gl.init` / `gl.clear` / `gl.rect` / `gl.present`，清屏和矩形由像素填充任务完成。GPU 设备不可用时通用计算给出同一结果，`gpu.used()` 为 0。有依赖的循环仍走 CPU。
 
 ---
 
@@ -398,7 +399,7 @@ wave0.exe system/cli.wave -o out/cli.wave
 
 ## 19. Val OS
 
-Val OS 用 Wave 写在 `val/`。C 只保留编译器、装载器和机器 syscall。
+Val OS 用 Wave 写在 `val/`。C 只保留编译器、装载器、BIOS 引导、启动盘 VALVOL2 读写，以及 `syscall.hw` 的 PCI、MMIO、端口和物理字节搬运。网络、USB、提示音和附属磁盘由 Wave 驱动完成。
 
 ```
 wave0.exe val/val.wave -o out/val.wave
@@ -412,7 +413,26 @@ wave0.exe val/val.wave -o out/val.wave
 ./wave out/val.wave ls val
 ```
 
-交互启动走 Fate 引导：唤醒、读记忆、探测硬件、初始化四池、探测 GPU，再跳到内核。记忆写在 `out/val_fate.mem`。硬件未变时走快速引导。当前宿主已经是 64 位，引导记录这一模式。用户名和密码都是 `val`。
+交互启动走 Fate 引导：唤醒、读记忆、探测硬件、初始化四池、探测 GPU，再跳到内核。宿主 Val 把文件和 Fate 记忆放进自己的卷 `out/val.vol`。硬件未变时走快速引导。当前宿主已经是 64 位，引导记录这一模式。登录用户是 `val` / `val`、`root` / `root`、`guest` / `guest`。
+
+裸机不经过 Linux。BIOS 引导扇区装入 stage2，stage2 设置 VBE、打开 A20、进入保护模式和长模式，内核提供 Wave 所需的 syscall 与桥接。时间戳是毫秒，频率是 1000。
+
+```
+zig cc -target x86_64-freestanding-none -nostdlib -static -no-pie -Wl,-T,src/bare/boot.ld -o out/boot.elf src/bare/boot.S
+zig objcopy -O binary out/boot.elf out/boot.bin
+zig cc -target x86_64-freestanding-none -nostdlib -static -no-pie -Wl,-T,src/bare/stage2.ld -o out/stage2.elf src/bare/stage2.S
+zig objcopy -O binary out/stage2.elf out/stage2.bin
+zig cc -target x86_64-freestanding-none -ffreestanding -fno-stack-protector -fno-builtin -fno-sanitize=undefined -fno-pic -mno-red-zone -mgeneral-regs-only -nostdlib -static -no-pie -Wl,-T,src/bare/kernel.ld -o out/valkern.elf src/bare/start.S src/bare/kernel.c src/bare/dev.c src/bare/gpu_drv.c src/bare/blk.c
+zig objcopy -O binary out/valkern.elf out/valkern.bin
+zig cc -std=c11 -O2 -o mkimg.exe src/bare/mkimg.c
+wave0.exe val/val.wave -o out/val.wave
+mkimg.exe out/boot.bin out/stage2.bin out/valkern.bin out/val.wave out/valos.img
+qemu-system-x86_64 -drive file=out/valos.img,format=raw,if=ide -boot c -m 128 -vga std -serial stdio
+```
+
+串口会依次出现 `Val boot 16`、`Val stage2`、`VBE ready`、`Val boot 32`、`Val boot 64`，校准后的 TSC、PCI GPU、`HW sata/nvme/usb/net`，磁盘后端，设备清单 `DEV`，以及 `SVC wave`，然后进入 Val 登录。`hw` 列出每个设备的位置、厂商、类别、通用驱动和绑定结果。`drivers` 让 Fate 按这次清单再适应一次。内核优先用 ATA 读写启动盘后部的 VALVOL2 卷；没有 ATA 时改用 AHCI 或 NVMe。文件和 Fate 记忆在重启后保留。网络、USB、提示音和附属磁盘由 Wave 驱动完成：`net` 打印地址，`ping` 探测网关，`usb` 列出已枚举设备，`disk` 读取 NVMe 与 USB 扇区，`audio` 播放提示音。驱动源码用命名状态函数、`buf` 下标和十六进制物理地址书写。裸机 `run` 装入另一个 Wave 文件，子程序退出后回到 shell；`compile` 运行卷上的 `/wavec.wave`。内核扫描自己的 PCI 总线并发布 GPU 接口。空白虚拟机上的显示适配器走通用计算后端，Fate 引导后 `gpu.used()` 为 1。看见 NVIDIA 设备时映射寄存器；虚拟机没有可提交的 CUDA 设备时计算仍走通用后端。当前裸机入口是命令行登录和 shell。
+
+Val 的文件格式是 **VALVOL2**：超级块 `VALVOL02`，128 个 Fate 容器，数据放在 extent 堆。宿主实现是 `val/vol.wave`，卷文件是 `out/val.vol`。`val/store.wave` 为每个容器保存路径、命中、写入、关系、重要性、池和介质，最多 128 个槽。Fate 按当前场决定进哪个 Tile 池，以及热数据留在内存、冷数据留在磁盘，还是混合。热容器缓存真实文件字节。随后最多四轮观察、改场、迁移和压缩，直到放置不再改进。`ls` 打印名字、池、介质和重要性。放置表写在卷上的 `out/val_store.mem`，Fate 记忆写在 `out/val_fate.mem`，格式是 `VALEXP01`。`rm` 先标记待删除，`gc` 回收，`preserve` 保护容器。`cat` 遇到 Wave 文件、体验文件或卷时报告类型。裸机启动只读卷上的容器元数据，打开文件时再装入字节。
 
 | 文件 | 作用 |
 |---|---|
@@ -420,14 +440,24 @@ wave0.exe val/val.wave -o out/val.wave
 | `val/boot.wave` | Fate 引导与持久记忆 |
 | `val/kernel.wave` | 决策、适应、模式 |
 | `val/gpu.wave` | GPU 探测 |
-| `val/fs.wave` | 目录与文件，走 syscall |
-| `val/proc.wave` | `fork` / `exec` / `wait` |
-| `val/user.wave` | 登录 |
+| `val/dev.wave` | 设备清单 |
+| `val/driver.wave` | Fate 自适应通用驱动 |
+| `val/store.wave` | Fate 存储调度与多轮优化 |
+| `val/fs.wave` | 目录与文件。宿主走 VALVOL2，裸机走内核 syscall |
+| `val/vol.wave` | 宿主 VALVOL2 卷 |
+| `val/proc.wave` | 宿主 `fork` / `exec`，裸机嵌套运行 Wave 文件 |
+| `val/user.wave` | 登录与 uid |
+| `val/hw.wave` | 裸机 PCI、MMIO、端口和物理内存 |
+| `val/net.wave` | Wave 写的 e1000、DHCP、ICMP |
+| `val/usb.wave` | Wave 写的 xHCI、HID、大容量存储 |
+| `val/audio.wave` | Wave 写的 AC97 提示音 |
+| `val/disk.wave` | Wave 写的 AHCI、NVMe 扇区读写 |
+| `val/svc.wave` | 启动后拉起 Wave 网络、USB、音频和附属磁盘 |
 | `val/shell.wave` | 命令行 |
 
-命令：`help` `ls` `cd` `pwd` `cat` `mkdir` `rm` `cp` `mv` `echo` `uname` `ps` `top` `free` `fate` `mode` `gpu` `boot` `probe` `time` `pid` `run` `compile` `clear` `exit`。
+命令：`help` `ls` `cd` `pwd` `cat` `mkdir` `rm` `cp` `mv` `echo` `uname` `ps` `top` `free` `fate` `mode` `gpu` `store` `preserve` `gc` `organize` `net` `ping` `audio` `usb` `disk` `hw` `drivers` `boot` `probe` `time` `pid` `run` `compile` `clear` `exit`。
 
-`mode performance` 把 Fate 上限设为 `65`，`balanced` 为 `70`，`powersave` 为 `80`。每条命令后 Fate 再观察桥接并按画质、批大小和 Tile 使用率适应。
+`mode performance` 把 Fate 上限设为 `65`，`balanced` 为 `70`，`powersave` 为 `80`。每条命令后 Fate 再观察桥接并按画质、批大小和 Tile 使用率适应，同时对存储做多轮优化。`store` 打印容器数、优化轮次、迁移次数、当前池和介质。
 
 ## 20. 文件
 
@@ -439,11 +469,12 @@ wave-stage0/
 │   ├── handbook.md
 │   ├── SYNTAX.md
 │   └── LANGUAGE_REFERENCE.md
-├── src/                 编译器、装载器、运行时
+├── src/                 编译器、装载器、运行时、CUDA 会话
 ├── rules/               use 入口，含 bridge / bare_init / fate_adapt
 ├── tests/               语言与运行时用例
 ├── gates/               门禁
 ├── system/cli.wave      命令行系统
+├── src/bare/            BIOS 引导、stage2、裸机内核与镜像打包
 ├── val/                 Wave 写的 Val OS，含 Fate 引导与 GPU
 ├── wavec.wave           自举编译器
 └── src/wave_os.c        窗口助手

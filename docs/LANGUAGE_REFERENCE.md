@@ -75,8 +75,16 @@ Tile 状态在 `0xD9000`。堆区到 `0xCF000`。
 | `gpu.sum(a, n)` | 求和 |
 | `gpu.dot(a, b, n)` | 点积 |
 | `gpu.used()` | 上次是否真正走 GPU |
+| `gpu.probe()` | 探测设备并选择 CUDA 或通用计算 |
+| `gpu.ready()` | 计算设备是否就绪 |
+| `gpu.backend()` | `1` CPU，`2` CUDA，`3` OpenGL，`4` 通用计算 |
+| `gpu.vendor()` / `gpu.device()` | PCI 厂商与设备号 |
+| `gpu.vram()` | 探测到的显存字节数 |
+| `gpu.display()` | `1` VBE，`2` OpenGL，`3` 软件帧缓冲 |
+| `gpu.gl()` | OpenGL 是否就绪 |
+| `gl.init` / `gl.clear` / `gl.rect` / `gl.present` | 软件 OpenGL 显示 |
 
-GPU 状态在 `0xE0000`。
+GPU 状态在 `0xE0000`。驱动接口由底座发布。启动时 GPU 默认打开。无依赖的 `buf` 循环、OpenGL 清屏和矩形、Val 引导向量运算都进入当前计算后端。裸机 Val 探测自己的 PCI 设备，计算走通用后端，显示走 VBE 上的软件 OpenGL。有依赖的循环仍走 CPU。`gpu off` 关闭设备提交。
 
 ## 语言运行时
 
@@ -139,8 +147,8 @@ GPU 状态在 `0xE0000`。
 | `platform.emit_header` | 返回当前平台编号 |
 | `compat.probe` | 设备位：显示 1，输入 2，时间 4，存储 8，网络 16，音频 32 |
 | `bridge.read` | 显示未就绪返回 `0`，否则返回设备位 |
-| `bridge.ticks` | 时间戳 |
-| `bridge.freq` | 频率 |
+| `bridge.ticks` | 毫秒时间戳 |
+| `bridge.freq` | 频率，当前为 1000 |
 | `bridge.width` / `bridge.height` / `bridge.ready` | 显示状态 |
 | `bridge.pixel(x, y, color)` | 写桥接帧缓冲 |
 | `bridge.has_input` / `bridge.read_input` | 输入队列 |
@@ -181,13 +189,16 @@ GPU 状态在 `0xE0000`。
 | `sys.pid()` | 当前进程号 |
 | `syscall.mkdir/rmdir/unlink/chdir/getcwd/rename/getdents/stat` | 原始系统调用 |
 | `syscall.getpid/fork/wait/exec/exec2/exec4` | 进程 |
+| `syscall.lseek/gc/setuser/preserve` | 卷定位、回收、用户与保护 |
+| `syscall.hw(op, a, b)` | 裸机 PCI、MMIO、端口和物理内存 |
+| `peek64(addr)` / `poke64(addr, val)` | 读或写 64 位小端 |
 
 | `fate.e()` / `fate.r()` | 读 Fate 场 |
 | `fate.limit()` / `fate.limit(n)` | 读或写资源上限 |
 | `fate.field(i, e, r)` | 写回场并同步 Tile |
 
 命令行系统：`system/cli.wave`。  
-Val OS：`val/val.wave`。
+Val OS：`val/val.wave`。宿主卷是 `out/val.vol`，格式 VALVOL2。裸机平台编号为 `3`。网络、USB、提示音和附属磁盘由 `val/*.wave` 完成。
 
 ## Wave 文件
 

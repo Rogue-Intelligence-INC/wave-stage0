@@ -1,8 +1,13 @@
 # Val-OS. Wave expresses the system. The loader only fills the bridge.
 
+use val/store
 use val/fs
+use val/dev
+use val/driver
 use val/proc
 use val/gpu
+use val/hw
+use val/svc
 use val/boot
 use val/kernel
 use val/user

@@ -1,11 +1,16 @@
 #define _GNU_SOURCE
 #include "wave.h"
 #include "gpu.h"
+#include "gpu_drv.h"
+#include "gpu_ipc.h"
+#include "gpu_rule.h"
 #include "fate.h"
 #include "tile.h"
 #include "lang.h"
 #include "os.h"
 
+#include <fcntl.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +18,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 static uint8_t *g_mem;
 
@@ -27,8 +33,8 @@ static void wr32(int off, uint32_t v) {
 static void os_refresh_time(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    wr32(OS_TIME_TICKS, (uint32_t)((uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec));
-    if (rd32(OS_TIME_FREQ) == 0) wr32(OS_TIME_FREQ, 1000000000u);
+    wr32(OS_TIME_TICKS, (uint32_t)((uint64_t)ts.tv_sec * 1000ull + (uint64_t)ts.tv_nsec / 1000000ull));
+    if (rd32(OS_TIME_FREQ) == 0) wr32(OS_TIME_FREQ, 1000u);
 }
 
 static void die_load(const char *msg) {
@@ -171,7 +177,7 @@ uint64_t wave_fate_dispatch(void) {
     uint64_t best0 = *fate_slot(FATE_SLOT_BEST0);
     uint64_t best1 = *fate_slot(FATE_SLOT_BEST1);
     uint64_t limit = *fate_slot(FATE_SLOT_LIMIT);
-    uint64_t gpu_used = *gpu_slot(GPU_SLOT_USED);
+    uint64_t gpu_used = *gpu_slot(GPU_SLOT_USED) | *gpu_slot(GPU_SLOT_FWUSED);
     uint64_t i = *fate_slot(FATE_SLOT_I);
     uint64_t e = *fate_slot(FATE_SLOT_E);
     uint64_t r = *fate_slot(FATE_SLOT_R);
@@ -294,76 +300,129 @@ static int64_t *buf_i64(uint64_t off) {
 }
 
 static uint32_t local_from_field(void) {
-    uint64_t milles = *gpu_slot(GPU_SLOT_FIELD);
-    if (milles > 700) return 512;
-    if (milles < 300) return 64;
-    return 256;
+    return gpu_rule_local(0, *gpu_slot(GPU_SLOT_FIELD));
 }
 
 static void cpu_fill(int64_t *a, uint32_t n, int64_t start, int64_t step) {
-    for (uint32_t i = 0; i < n; i++) a[i] = start + (int64_t)i * step;
+    gpu_compute_run(GPU_OP_FILL, n, local_from_field(), start, step, 0, 0, a, 0);
 }
 
-static void cpu_binop(uint32_t op, const int64_t *a, const int64_t *b, int64_t *c, uint32_t n) {
-    for (uint32_t i = 0; i < n; i++) {
-        if (op == GPU_OP_MUL) c[i] = a[i] * b[i];
-        else if (op == GPU_OP_SUB) c[i] = a[i] - b[i];
-        else c[i] = a[i] + b[i];
-    }
+static int g_ipc_fd = -1;
+static int g_gpu_dev;
+
+static int ipc_pread(void *buf, size_t n, off_t off) {
+    return pread(g_ipc_fd, buf, n, off) == (ssize_t)n ? 0 : -1;
 }
 
-static int64_t cpu_sum(const int64_t *a, uint32_t n) {
-    int64_t s = 0;
-    for (uint32_t i = 0; i < n; i++) s += a[i];
-    return s;
+static int ipc_pwrite(const void *buf, size_t n, off_t off) {
+    if (pwrite(g_ipc_fd, buf, n, off) != (ssize_t)n) return -1;
+    return fsync(g_ipc_fd);
 }
 
-static int64_t cpu_dot(const int64_t *a, const int64_t *b, uint32_t n) {
-    int64_t s = 0;
-    for (uint32_t i = 0; i < n; i++) s += a[i] * b[i];
-    return s;
-}
-
-static int write_job(uint32_t op, uint32_t n, uint32_t rules, int64_t start, int64_t step,
-                     const int64_t *a, const int64_t *b) {
+static int ipc_open(void) {
+    GpuIpcHdr hdr;
     mkdir("out", 0755);
-    FILE *f = fopen("out/gpu_job.bin", "wb");
-    if (!f) return -1;
-    GpuJobHdr h;
-    memset(&h, 0, sizeof(h));
-    memcpy(h.magic, GPU_JOB_MAGIC, 8);
-    h.op = op;
-    h.n = n;
-    h.local = local_from_field();
-    h.rules = rules;
-    h.start = start;
-    h.step = step;
-    fwrite(&h, 1, sizeof(h), f);
-    if (op != GPU_OP_FILL && a) fwrite(a, 8, n, f);
-    if ((op == GPU_OP_ADD || op == GPU_OP_MUL || op == GPU_OP_SUB || op == GPU_OP_DOT) && b)
-        fwrite(b, 8, n, f);
-    fclose(f);
+    if (g_ipc_fd >= 0) return 0;
+    g_ipc_fd = open(GPU_IPC_PATH, O_RDWR | O_CREAT, 0644);
+    if (g_ipc_fd < 0) return -1;
+    if (ftruncate(g_ipc_fd, (off_t)gpu_ipc_bytes()) != 0) return -1;
+    if (ipc_pread(&hdr, sizeof(hdr), 0) != 0 || memcmp(hdr.magic, GPU_IPC_MAGIC, 8) != 0) {
+        memset(&hdr, 0, sizeof(hdr));
+        memcpy(hdr.magic, GPU_IPC_MAGIC, 8);
+        if (ipc_pwrite(&hdr, sizeof(hdr), 0) != 0) return -1;
+    }
     return 0;
 }
 
-static int read_rsp(GpuRspHdr *rsp, int64_t *c, uint32_t n, int need_vec) {
-    FILE *f = fopen("out/gpu_rsp.bin", "rb");
-    if (!f) return -1;
-    if (fread(rsp, 1, sizeof(*rsp), f) != sizeof(*rsp) || memcmp(rsp->magic, GPU_RSP_MAGIC, 8) != 0) {
-        fclose(f);
-        return -1;
-    }
-    if (need_vec && c && n && fread(c, 8, n, f) != n) {
-        fclose(f);
-        return -1;
-    }
-    fclose(f);
-    return rsp->ok ? 0 : -1;
+static int ipc_alive(void) {
+    GpuIpcHdr a, b;
+    if (g_ipc_fd < 0 && ipc_open() != 0) return 0;
+    if (ipc_pread(&a, sizeof(a), 0) != 0) return 0;
+    if (memcmp(a.magic, GPU_IPC_MAGIC, 8) != 0 || !a.ready) return 0;
+    usleep(20000);
+    if (ipc_pread(&b, sizeof(b), 0) != 0) return 0;
+    return b.ready && b.beat != a.beat;
 }
 
-static int run_helper(void) {
-    int rc = system("./wave_gpu.exe out/gpu_job.bin out/gpu_rsp.bin </dev/null");
-    return rc == 0 ? 0 : -1;
+static void gpu_base_start(void) {
+    int i;
+    if (ipc_open() != 0) return;
+    if (!ipc_alive()) {
+        system("cmd.exe /C start /B \"\" wave_gpud.exe >nul 2>nul");
+        system("./wave_gpud.exe >/dev/null 2>&1 &");
+        for (i = 0; i < 150; i++) {
+            if (ipc_alive()) break;
+            usleep(20000);
+        }
+    }
+    g_gpu_dev = ipc_alive();
+}
+
+static int run_device(uint32_t op, uint32_t n, uint32_t rules, int64_t start, int64_t step,
+                      const int64_t *a, const int64_t *b, int64_t *c, GpuRspHdr *rsp) {
+    GpuIpcHdr hdr;
+    uint32_t seq;
+    int i;
+    if (!g_gpu_dev || g_ipc_fd < 0) return -1;
+    if (ipc_pread(&hdr, sizeof(hdr), 0) != 0) return -1;
+    if (hdr.seq_req != hdr.seq_rsp) {
+        for (i = 0; i < 100 && hdr.seq_req != hdr.seq_rsp; i++) {
+            usleep(10000);
+            if (ipc_pread(&hdr, sizeof(hdr), 0) != 0) return -1;
+        }
+        if (hdr.seq_req != hdr.seq_rsp) return -1;
+    }
+    memset(&hdr.job, 0, sizeof(hdr.job));
+    memcpy(hdr.job.magic, GPU_JOB_MAGIC, 8);
+    hdr.job.op = op;
+    hdr.job.n = n;
+    hdr.job.local = local_from_field();
+    hdr.job.rules = rules;
+    hdr.job.start = start;
+    hdr.job.step = step;
+    if (ipc_pwrite(&hdr.job, sizeof(hdr.job), (off_t)offsetof(GpuIpcHdr, job)) != 0) return -1;
+    if (gpu_job_needs_a(op) && n && a &&
+        ipc_pwrite(a, (size_t)n * gpu_job_esz(op), (off_t)sizeof(GpuIpcHdr)) != 0)
+        return -1;
+    if (gpu_job_needs_b(op) && n && b &&
+        ipc_pwrite(b, (size_t)n * 8, (off_t)sizeof(GpuIpcHdr) + (off_t)GPU_IPC_MAX_N * 8) != 0)
+        return -1;
+    seq = hdr.seq_req + 1;
+    if (ipc_pwrite(&seq, 4, (off_t)offsetof(GpuIpcHdr, seq_req)) != 0) return -1;
+    for (i = 0; i < 400; i++) {
+        uint32_t done = 0;
+        if (ipc_pread(&done, 4, (off_t)offsetof(GpuIpcHdr, seq_rsp)) != 0) return -1;
+        if (done == seq) break;
+        usleep(5000);
+    }
+    if (i == 400) return -1;
+    if (ipc_pread(rsp, sizeof(*rsp), (off_t)offsetof(GpuIpcHdr, rsp)) != 0) return -1;
+    if (memcmp(rsp->magic, GPU_RSP_MAGIC, 8) != 0 || !rsp->ok || !rsp->used) return -1;
+    if (gpu_job_needs_c(op) && n && c &&
+        ipc_pread(c, (size_t)n * gpu_job_esz(op), (off_t)sizeof(GpuIpcHdr) + (off_t)GPU_IPC_MAX_N * 16) != 0)
+        return -1;
+    return 0;
+}
+
+static void gpu_publish_iface(void) {
+    if (g_gpu_dev) {
+        *gpu_slot(GPU_SLOT_VENDOR) = 0x10DEu;
+        *gpu_slot(GPU_SLOT_DEVICE) = 0;
+        *gpu_slot(GPU_SLOT_BACKEND) = GPU_BACKEND_CUDA;
+        *gpu_slot(GPU_SLOT_VRAM) = 0;
+        *gpu_slot(GPU_SLOT_UNITS) = 0;
+        *gpu_slot(GPU_SLOT_DEVREADY) = 1;
+        *gpu_slot(GPU_SLOT_CAPS) = GPU_CAP_COMPUTE | GPU_CAP_DISPLAY | GPU_CAP_GL;
+    } else {
+        *gpu_slot(GPU_SLOT_VENDOR) = 0;
+        *gpu_slot(GPU_SLOT_DEVICE) = 0;
+        *gpu_slot(GPU_SLOT_BACKEND) = GPU_BACKEND_COMPUTE;
+        *gpu_slot(GPU_SLOT_VRAM) = 0;
+        *gpu_slot(GPU_SLOT_UNITS) = 1;
+        *gpu_slot(GPU_SLOT_DEVREADY) = 0;
+        *gpu_slot(GPU_SLOT_CAPS) = GPU_CAP_COMPUTE | GPU_CAP_DISPLAY | GPU_CAP_GL;
+    }
+    if (*gpu_slot(GPU_SLOT_DISPLAY) == 0) *gpu_slot(GPU_SLOT_DISPLAY) = GPU_DISPLAY_FB;
 }
 
 static void publish_vec(const int64_t *c, uint32_t n) {
@@ -384,6 +443,11 @@ void wave_gpu_dispatch(void) {
     uint64_t boff = *gpu_slot(GPU_SLOT_B);
     uint64_t coff = *gpu_slot(GPU_SLOT_C);
     *gpu_slot(GPU_SLOT_USED) = 0;
+    if (op == GPU_OP_PROBE) {
+        if (!g_gpu_dev) g_gpu_dev = ipc_alive();
+        gpu_publish_iface();
+        return;
+    }
 
     if (n > 65536) n = 65536;
 
@@ -395,19 +459,9 @@ void wave_gpu_dispatch(void) {
     uint32_t job_op = op;
     if (op == GPU_OP_RULE) {
         uint64_t rop = aoff;
-        if ((rules & RULE_ORBITAL) && (rules & RULE_ENTROPY) && !(rules & RULE_GRAVITATIONAL)) {
-            job_op = rop == 1 ? GPU_OP_MUL : (rop == 2 ? GPU_OP_SUB : GPU_OP_ADD);
-            cpu_fill(tmp_a, n, 0, 1);
-            cpu_fill(tmp_b, n, 0, 2);
-        } else if ((rules & RULE_ENTROPY) && (rules & RULE_GRAVITATIONAL)) {
-            job_op = GPU_OP_DOT;
-            cpu_fill(tmp_a, n, 1, 1);
-            cpu_fill(tmp_b, n, 1, 1);
-        } else {
-            job_op = GPU_OP_SUM;
-            cpu_fill(tmp_a, n, 0, 1);
-        }
-    } else if (op == GPU_OP_FILL) {
+        job_op = gpu_rule_job(rules, rop);
+        gpu_rule_fill_inputs(job_op, n, tmp_a, tmp_b);
+    } else if (op == GPU_OP_FILL || op == GPU_OP_PIXFILL) {
         /* start/step already set */
     } else {
         if (aoff + (uint64_t)n * 8 > WAVE_MEM_SIZE) die_load("gpu buf a");
@@ -421,13 +475,14 @@ void wave_gpu_dispatch(void) {
     int used = 0;
     GpuRspHdr rsp;
     memset(&rsp, 0, sizeof(rsp));
-    if (on && write_job(job_op, n, rules, start, step, tmp_a, tmp_b) == 0 &&
-        run_helper() == 0 &&
-        read_rsp(&rsp, tmp_c, n, job_op == GPU_OP_FILL || job_op == GPU_OP_ADD ||
-                                   job_op == GPU_OP_MUL || job_op == GPU_OP_SUB) == 0) {
+    if (on && run_device(job_op, n, rules, start, step, tmp_a, tmp_b, tmp_c, &rsp) == 0) {
         used = 1;
         if (job_op == GPU_OP_SUM || job_op == GPU_OP_DOT) {
             *gpu_slot(GPU_SLOT_RESULT) = (uint64_t)rsp.result;
+        } else if (job_op == GPU_OP_PIXFILL) {
+            if (aoff + (uint64_t)n * 4 > WAVE_MEM_SIZE) die_load("gpu pix dst");
+            memcpy(g_mem + aoff, tmp_c, (size_t)n * 4);
+            *gpu_slot(GPU_SLOT_RESULT) = (uint64_t)start;
         } else {
             if (op != GPU_OP_RULE) {
                 if (coff + (uint64_t)n * 8 > WAVE_MEM_SIZE && op != GPU_OP_FILL) die_load("gpu buf c");
@@ -441,22 +496,26 @@ void wave_gpu_dispatch(void) {
     }
 
     if (!used) {
-        if (job_op == GPU_OP_FILL) {
-            cpu_fill(tmp_c, n, start, step);
-            if (aoff + (uint64_t)n * 8 > WAVE_MEM_SIZE) die_load("gpu buf fill");
-            memcpy(buf_i64(aoff), tmp_c, (size_t)n * 8);
-            publish_vec(tmp_c, n);
-        } else if (job_op == GPU_OP_ADD || job_op == GPU_OP_MUL || job_op == GPU_OP_SUB) {
-            cpu_binop(job_op, tmp_a, tmp_b, tmp_c, n);
-            if (op != GPU_OP_RULE) {
-                if (coff + (uint64_t)n * 8 > WAVE_MEM_SIZE) die_load("gpu buf c");
-                memcpy(buf_i64(coff), tmp_c, (size_t)n * 8);
-            }
-            publish_vec(tmp_c, n);
-        } else if (job_op == GPU_OP_DOT) {
-            *gpu_slot(GPU_SLOT_RESULT) = (uint64_t)cpu_dot(tmp_a, tmp_b, n);
+        int64_t result = 0;
+        if (job_op == GPU_OP_PIXFILL) {
+            if (aoff + (uint64_t)n * 4 > WAVE_MEM_SIZE) die_load("gpu pix dst");
+            gpu_compute_fill32((uint32_t *)(g_mem + aoff), n, (uint32_t)start, local_from_field());
+            *gpu_slot(GPU_SLOT_RESULT) = (uint64_t)start;
         } else {
-            *gpu_slot(GPU_SLOT_RESULT) = (uint64_t)cpu_sum(tmp_a, n);
+            gpu_compute_run(job_op, n, local_from_field(), start, step, tmp_a, tmp_b, tmp_c, &result);
+            if (job_op == GPU_OP_FILL) {
+                if (aoff + (uint64_t)n * 8 > WAVE_MEM_SIZE) die_load("gpu buf fill");
+                memcpy(buf_i64(aoff), tmp_c, (size_t)n * 8);
+                publish_vec(tmp_c, n);
+            } else if (job_op == GPU_OP_ADD || job_op == GPU_OP_MUL || job_op == GPU_OP_SUB) {
+                if (op != GPU_OP_RULE) {
+                    if (coff + (uint64_t)n * 8 > WAVE_MEM_SIZE) die_load("gpu buf c");
+                    memcpy(buf_i64(coff), tmp_c, (size_t)n * 8);
+                }
+                publish_vec(tmp_c, n);
+            } else {
+                *gpu_slot(GPU_SLOT_RESULT) = (uint64_t)result;
+            }
         }
     }
 
@@ -477,7 +536,9 @@ static void os_boot(void) {
     wr32(OS_INPUT_TAIL, 0);
     wr32(OS_INPUT_READY, 1);
     os_refresh_time();
-    wr32(OS_TIME_FREQ, 1000000000u);
+    wr32(OS_TIME_FREQ, 1000u);
+    wr32(OS_CPU_BITS, 64);
+    wr32(OS_BOOT_STAGE, 64);
     wr32(OS_PLATFORM_ID, OS_PLATFORM_LINUX);
     wr32(OS_SYSCALL_BASE, 0);
     wr32(OS_COMPAT_FLAGS, OS_COMPAT_INPUT | OS_COMPAT_TIME | OS_COMPAT_STORAGE);
@@ -520,6 +581,8 @@ int main(int argc, char **argv) {
     if (mem == MAP_FAILED) die_load("cannot map wave memory");
     g_mem = (uint8_t *)mem;
     os_boot();
+    gpu_base_start();
+    gpu_publish_iface();
     *gpu_slot(GPU_SLOT_DISPATCH) = (uint64_t)(uintptr_t)wave_gpu_dispatch;
     *gpu_slot(GPU_SLOT_READY) = 1;
     *fate_slot(FATE_SLOT_DISPATCH) = (uint64_t)(uintptr_t)wave_fate_dispatch;

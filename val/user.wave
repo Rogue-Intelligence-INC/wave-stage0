@@ -1,22 +1,26 @@
 # Val login. Interactive sessions sign in before the shell.
 
-buf vuser_line 64
+use val/vol
 
-fn vuser_read {
+buf vuser_line 64
+buf vuser_pass 64
+val_uid = 1
+
+fn vuser_read dst {
     n = 0
     loop {
         c = getchar()
         when c < 0 {
-            vuser_line[n] = 0
+            poke(dst + n, 0)
             -> -1
         }
         when c == 10 {
-            vuser_line[n] = 0
+            poke(dst + n, 0)
             -> n
         }
         when c != 13 {
             when n < 60 {
-                vuser_line[n] = c
+                poke(dst + n, c)
                 n = n + 1
             }
         }
@@ -24,28 +28,56 @@ fn vuser_read {
     -> n
 }
 
-fn vuser_is_val {
-    when vuser_line[0] != 118 { -> 0 }
-    when vuser_line[1] != 97 { -> 0 }
-    when vuser_line[2] != 108 { -> 0 }
-    when vuser_line[3] != 0 { -> 0 }
+fn vuser_eq a b0 b1 b2 b3 {
+    when peek(a) != b0 { -> 0 }
+    when peek(a + 1) != b1 { -> 0 }
+    when peek(a + 2) != b2 { -> 0 }
+    when peek(a + 3) != b3 { -> 0 }
     -> 1
+}
+
+fn vuser_eq4 a b0 b1 b2 b3 {
+    when vuser_eq(a, b0, b1, b2, b3) {
+        when peek(a + 4) == 0 { -> 1 }
+    }
+    -> 0
+}
+
+fn vuser_match {
+    when vuser_eq4(vuser_line, 118, 97, 108, 0) {
+        when vuser_eq4(vuser_pass, 118, 97, 108, 0) { -> 1 }
+    }
+    when vuser_eq4(vuser_line, 114, 111, 111, 116) {
+        when vuser_eq4(vuser_pass, 114, 111, 111, 116) { -> 0 }
+    }
+    when vuser_eq(vuser_line, 103, 117, 101, 115) {
+        when peek(vuser_line + 4) == 116 {
+            when peek(vuser_line + 5) == 0 {
+                when vuser_eq(vuser_pass, 103, 117, 101, 115) {
+                    when peek(vuser_pass + 4) == 116 {
+                        when peek(vuser_pass + 5) == 0 { -> 2 }
+                    }
+                }
+            }
+        }
+    }
+    -> 0 - 1
 }
 
 fn val_login {
     loop {
         out "Val-OS Login\n"
         emit "Username: "
-        when vuser_read() < 0 { -> 1 }
-        user_ok = vuser_is_val()
+        when vuser_read(vuser_line) < 0 { -> 1 }
         emit "Password: "
-        when vuser_read() < 0 { -> 1 }
-        pass_ok = vuser_is_val()
-        when user_ok {
-            when pass_ok {
-                out "Welcome, val\n"
-                -> 0
-            }
+        when vuser_read(vuser_pass) < 0 { -> 1 }
+        uid = vuser_match()
+        when uid >= 0 {
+            val_uid = uid
+            when platform.probe() == 3 { syscall.setuser(uid) }
+            otherwise { vol_set_user(uid) }
+            out "Welcome\n"
+            -> 0
         }
         out "Invalid credentials\n"
     }

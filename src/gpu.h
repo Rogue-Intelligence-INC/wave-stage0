@@ -21,6 +21,16 @@
 #define GPU_SLOT_CLAST    0x78
 #define GPU_SLOT_START    0x80
 #define GPU_SLOT_STEP     0x88
+#define GPU_SLOT_VENDOR   0x90
+#define GPU_SLOT_DEVICE   0x98
+#define GPU_SLOT_BACKEND  0xA0
+#define GPU_SLOT_VRAM     0xA8
+#define GPU_SLOT_UNITS    0xB0
+#define GPU_SLOT_DEVREADY 0xB8
+#define GPU_SLOT_DISPLAY  0xC0
+#define GPU_SLOT_CAPS     0xC8
+#define GPU_SLOT_GLREADY  0xD0
+#define GPU_SLOT_FWUSED   0xD8
 
 #define GPU_OP_RULE 1
 #define GPU_OP_ADD  2
@@ -29,6 +39,25 @@
 #define GPU_OP_SUM  5
 #define GPU_OP_DOT  6
 #define GPU_OP_FILL 7
+#define GPU_OP_PROBE 8
+#define GPU_OP_PIXFILL 9
+
+#define GPU_LOOP_MIN 64
+
+#define GPU_BACKEND_NONE    0
+#define GPU_BACKEND_CPU     1
+#define GPU_BACKEND_CUDA    2
+#define GPU_BACKEND_GL      3
+#define GPU_BACKEND_COMPUTE 4
+
+#define GPU_DISPLAY_NONE 0
+#define GPU_DISPLAY_VBE  1
+#define GPU_DISPLAY_GL   2
+#define GPU_DISPLAY_FB   3
+
+#define GPU_CAP_COMPUTE 1
+#define GPU_CAP_DISPLAY 2
+#define GPU_CAP_GL      4
 
 #define RULE_ORBITAL       (1u << 0)
 #define RULE_ENTROPY       (1u << 1)

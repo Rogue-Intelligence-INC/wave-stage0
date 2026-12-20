@@ -1,0 +1,768 @@
+# VALVOL2. Hosted Val volume. Containers, not inode blocks.
+
+buf vol_sec 512
+buf vol_ct 256
+buf vol_path 96
+buf vol_name 64
+buf vol_cwd 96
+buf vol_tmp 96
+buf vol_io 4096
+buf vol_dents 4096
+buf vol_imp 96
+buf vol_keep 96
+buf vol_par 96
+buf vol_pos 2048
+vol_fd = 0 - 1
+vol_ready = 0
+vol_heap = 0
+vol_next = 1
+vol_user = 1
+vol_nfd = 0
+
+fn vol_u32 off {
+    -> peek(vol_ct + off) + peek(vol_ct + off + 1) * 256 + peek(vol_ct + off + 2) * 65536 + peek(vol_ct + off + 3) * 16777216
+}
+
+fn vol_pu32 off v {
+    poke(vol_ct + off, v - (v / 256) * 256)
+    v = v / 256
+    poke(vol_ct + off + 1, v - (v / 256) * 256)
+    v = v / 256
+    poke(vol_ct + off + 2, v - (v / 256) * 256)
+    v = v / 256
+    poke(vol_ct + off + 3, v - (v / 256) * 256)
+}
+
+fn vol_su32 off v {
+    poke(vol_sec + off, v - (v / 256) * 256)
+    v = v / 256
+    poke(vol_sec + off + 1, v - (v / 256) * 256)
+    v = v / 256
+    poke(vol_sec + off + 2, v - (v / 256) * 256)
+    v = v / 256
+    poke(vol_sec + off + 3, v - (v / 256) * 256)
+}
+
+fn vol_seek off {
+    -> syscall.lseek(vol_fd, off, 0)
+}
+
+fn vol_rd off n {
+    vol_seek(off)
+    -> syscall.read(vol_fd, vol_sec, n)
+}
+
+fn vol_wr off n {
+    vol_seek(off)
+    -> syscall.write(vol_fd, vol_sec, n)
+}
+
+fn vol_copy src dst n {
+    i = 0
+    loop {
+        when i >= n { -> n }
+        poke(dst + i, peek(src + i))
+        i = i + 1
+    }
+    -> n
+}
+
+fn vol_scopy src dst {
+    i = 0
+    loop {
+        c = peek(src + i)
+        poke(dst + i, c)
+        when c == 0 { -> i }
+        i = i + 1
+        when i > 94 {
+            poke(dst + 95, 0)
+            -> 95
+        }
+    }
+    -> i
+}
+
+fn vol_eq a b {
+    i = 0
+    loop {
+        ca = peek(a + i)
+        cb = peek(b + i)
+        when ca != cb { -> 0 }
+        when ca == 0 { -> 1 }
+        i = i + 1
+        when i > 95 { -> 1 }
+    }
+    -> 1
+}
+
+fn vol_base src dst {
+    last = 0
+    i = 0
+    loop {
+        c = peek(src + i)
+        when c == 0 { break }
+        when c == 47 { last = i + 1 }
+        i = i + 1
+    }
+    vol_scopy(src + last, dst)
+}
+
+fn vol_norm pth dstb {
+    when peek(pth) == 47 {
+        vol_scopy(pth, dstb)
+        -> 0
+    }
+    when peek(pth) == 0 {
+        vol_scopy(vol_cwd, dstb)
+        -> 0
+    }
+    when peek(pth) == 46 {
+        when peek(pth + 1) == 0 {
+            vol_scopy(vol_cwd, dstb)
+            -> 0
+        }
+    }
+    vol_scopy(vol_cwd, dstb)
+    n = 0
+    loop {
+        when peek(dstb + n) == 0 { break }
+        n = n + 1
+    }
+    when n > 0 {
+        when peek(dstb + n - 1) != 47 {
+            poke(dstb + n, 47)
+            n = n + 1
+        }
+    }
+    i = 0
+    loop {
+        c = peek(pth + i)
+        poke(dstb + n, c)
+        when c == 0 { -> 0 }
+        n = n + 1
+        i = i + 1
+        when n > 94 {
+            poke(dstb + 95, 0)
+            -> 0
+        }
+    }
+    -> 0
+}
+
+fn vol_load_ct i {
+    off = 512 + i * 256
+    vol_rd(off, 256)
+    vol_copy(vol_sec, vol_ct, 256)
+}
+
+fn vol_save_ct i {
+    vol_copy(vol_ct, vol_sec, 256)
+    vol_wr(512 + i * 256, 256)
+}
+
+fn vol_save_super {
+    i = 0
+    loop {
+        when i >= 512 { break }
+        poke(vol_sec + i, 0)
+        i = i + 1
+    }
+    poke(vol_sec, 86)
+    poke(vol_sec + 1, 65)
+    poke(vol_sec + 2, 76)
+    poke(vol_sec + 3, 86)
+    poke(vol_sec + 4, 79)
+    poke(vol_sec + 5, 76)
+    poke(vol_sec + 6, 48)
+    poke(vol_sec + 7, 50)
+    vol_su32(8, 2)
+    vol_su32(12, 128)
+    vol_su32(16, 256)
+    vol_su32(20, vol_heap)
+    vol_su32(24, vol_next)
+    vol_wr(0, 512)
+}
+
+fn vol_live {
+    when vol_u32(0) != 1 { -> 0 }
+    when vol_u32(16) == 2 { -> 0 }
+    when vol_u32(16) == 3 { -> 0 }
+    -> 1
+}
+
+fn vol_find path {
+    vol_norm(path, vol_path)
+    i = 0
+    loop {
+        when i >= 128 { -> 0 - 1 }
+        vol_load_ct(i)
+        when vol_live() {
+            vol_copy(vol_ct + 128, vol_tmp, 96)
+            when vol_eq(vol_tmp, vol_path) { -> i }
+        }
+        i = i + 1
+    }
+    -> 0 - 1
+}
+
+fn vol_alloc {
+    i = 0
+    loop {
+        when i >= 128 { -> 0 - 1 }
+        vol_load_ct(i)
+        when vol_u32(0) == 0 { -> i }
+        i = i + 1
+    }
+    -> 0 - 1
+}
+
+fn vol_parent_id path {
+    vol_norm(path, vol_par)
+    n = 0
+    loop {
+        when peek(vol_par + n) == 0 { break }
+        n = n + 1
+    }
+    when n <= 1 { -> 1 }
+    last = 0
+    i = 0
+    loop {
+        when i >= n { break }
+        when peek(vol_par + i) == 47 { last = i }
+        i = i + 1
+    }
+    when last == 0 {
+        poke(vol_name, 47)
+        poke(vol_name + 1, 0)
+    } otherwise {
+        i = 0
+        loop {
+            when i >= last { break }
+            poke(vol_name + i, peek(vol_par + i))
+            i = i + 1
+        }
+        poke(vol_name + last, 0)
+    }
+    p = vol_find(vol_name)
+    when p < 0 { -> 1 }
+    vol_load_ct(p)
+    -> vol_u32(4)
+}
+
+fn vol_add path dir {
+    e = vol_find(path)
+    when e >= 0 { -> e }
+    pid = vol_parent_id(path)
+    i = vol_alloc()
+    when i < 0 { -> 0 - 1 }
+    z = 0
+    loop {
+        when z >= 256 { break }
+        poke(vol_ct + z, 0)
+        z = z + 1
+    }
+    vol_pu32(0, 1)
+    vol_pu32(4, vol_next)
+    vol_next = vol_next + 1
+    vol_pu32(8, pid)
+    when dir { vol_pu32(12, 2) } otherwise { vol_pu32(12, 1) }
+    when dir { vol_pu32(20, 493) } otherwise { vol_pu32(20, 420) }
+    vol_pu32(24, vol_user)
+    vol_pu32(32, 2)
+    vol_norm(path, vol_path)
+    vol_copy(vol_path, vol_ct + 128, 96)
+    vol_base(vol_path, vol_name)
+    vol_copy(vol_name, vol_ct + 64, 64)
+    vol_save_ct(i)
+    vol_save_super()
+    -> i
+}
+
+fn vol_format {
+    i = 0
+    loop {
+        when i >= 512 { break }
+        poke(vol_sec + i, 0)
+        i = i + 1
+    }
+    n = 0
+    loop {
+        when n >= 65 { break }
+        vol_wr(n * 512, 512)
+        n = n + 1
+    }
+    vol_heap = 65
+    vol_next = 1
+    vol_save_super()
+    poke(vol_keep, 47)
+    poke(vol_keep + 1, 0)
+    vol_add(vol_keep, 1)
+    poke(vol_keep, 47)
+    poke(vol_keep + 1, 111)
+    poke(vol_keep + 2, 117)
+    poke(vol_keep + 3, 116)
+    poke(vol_keep + 4, 0)
+    vol_add(vol_keep, 1)
+}
+
+fn vol_is_wave name {
+    nl = 0
+    loop {
+        when peek(name + nl) == 0 { break }
+        nl = nl + 1
+    }
+    when nl < 5 { -> 0 }
+    when peek(name + nl - 5) != 46 { -> 0 }
+    when peek(name + nl - 4) != 119 { -> 0 }
+    when peek(name + nl - 3) != 97 { -> 0 }
+    when peek(name + nl - 2) != 118 { -> 0 }
+    when peek(name + nl - 1) != 101 { -> 0 }
+    -> 1
+}
+
+fn vol_import_file path {
+    vol_scopy(path, vol_imp)
+    src = syscall.open(vol_imp, 0, 0)
+    when src < 0 { -> 1 }
+    i = vol_add(vol_imp, 0)
+    when i < 0 {
+        syscall.close(src)
+        -> 1
+    }
+    vol_load_ct(i)
+    size = 0
+    when vol_u32(52) == 0 {
+        vol_pu32(52, vol_heap)
+        vol_pu32(56, 64)
+        vol_heap = vol_heap + 64
+    }
+    loop {
+        n = syscall.read(src, vol_io, 4096)
+        when n <= 0 { break }
+        vol_seek(vol_u32(52) * 512 + size)
+        syscall.write(vol_fd, vol_io, n)
+        size = size + n
+        when size >= 262144 { break }
+    }
+    syscall.close(src)
+    vol_pu32(28, size)
+    vol_save_ct(i)
+    vol_save_super()
+    -> 0
+}
+
+fn vol_import_dir path {
+    vol_scopy(path, vol_keep)
+    fd = syscall.open(vol_keep, 0, 0)
+    when fd < 0 { -> 1 }
+    vol_add(vol_keep, 1)
+    loop {
+        n = syscall.getdents(fd, vol_dents, 4096)
+        when n <= 0 { break }
+        off = 0
+        loop {
+            when off >= n { break }
+            reclen = peek(vol_dents + off + 16) + peek(vol_dents + off + 17) * 256
+            when reclen <= 0 { break }
+            name = vol_dents + off + 19
+            when peek(name) != 46 {
+                vol_scopy(vol_keep, vol_tmp)
+                k = 0
+                loop {
+                    when peek(vol_tmp + k) == 0 { break }
+                    k = k + 1
+                }
+                when peek(vol_tmp + k - 1) != 47 {
+                    poke(vol_tmp + k, 47)
+                    k = k + 1
+                }
+                j = 0
+                loop {
+                    c = peek(name + j)
+                    poke(vol_tmp + k, c)
+                    when c == 0 { break }
+                    k = k + 1
+                    j = j + 1
+                }
+                typ = peek(vol_dents + off + 18)
+                when typ == 4 { vol_add(vol_tmp, 1) }
+                when typ != 4 {
+                    when vol_is_wave(name) { vol_import_file(vol_tmp) }
+                }
+            }
+            off = off + reclen
+        }
+    }
+    syscall.close(fd)
+    -> 0
+}
+
+fn vol_magic_ok {
+    vol_rd(0, 512)
+    when peek(vol_sec) != 86 { -> 0 }
+    when peek(vol_sec + 1) != 65 { -> 0 }
+    when peek(vol_sec + 2) != 76 { -> 0 }
+    when peek(vol_sec + 3) != 86 { -> 0 }
+    when peek(vol_sec + 4) != 79 { -> 0 }
+    when peek(vol_sec + 5) != 76 { -> 0 }
+    when peek(vol_sec + 6) != 48 { -> 0 }
+    when peek(vol_sec + 7) != 50 { -> 0 }
+    -> 1
+}
+
+fn vol_boot {
+    when vol_ready { -> 0 }
+    vol_fd = syscall.open("out/val.vol", 2, 0)
+    fresh = 0
+    when vol_fd < 0 { fresh = 1 }
+    when vol_fd >= 0 {
+        when vol_magic_ok() == 0 { fresh = 1 }
+    }
+    when fresh {
+        when vol_fd >= 0 { syscall.close(vol_fd) }
+        vol_fd = syscall.open("out/val.vol", 578, 420)
+        when vol_fd < 0 { -> 1 }
+        poke(vol_cwd, 47)
+        poke(vol_cwd + 1, 0)
+        vol_format()
+        poke(vol_tmp, 118)
+        poke(vol_tmp + 1, 97)
+        poke(vol_tmp + 2, 108)
+        poke(vol_tmp + 3, 0)
+        vol_import_dir(vol_tmp)
+        poke(vol_tmp, 103)
+        poke(vol_tmp + 1, 97)
+        poke(vol_tmp + 2, 116)
+        poke(vol_tmp + 3, 101)
+        poke(vol_tmp + 4, 115)
+        poke(vol_tmp + 5, 0)
+        vol_import_dir(vol_tmp)
+        poke(vol_tmp, 0)
+    } otherwise {
+        vol_rd(0, 512)
+        vol_heap = peek(vol_sec + 20) + peek(vol_sec + 21) * 256 + peek(vol_sec + 22) * 65536 + peek(vol_sec + 23) * 16777216
+        vol_next = peek(vol_sec + 24) + peek(vol_sec + 25) * 256 + peek(vol_sec + 26) * 65536 + peek(vol_sec + 27) * 16777216
+        when vol_heap < 65 { vol_heap = 65 }
+        when vol_next < 1 { vol_next = 1 }
+    }
+    poke(vol_cwd, 47)
+    poke(vol_cwd + 1, 0)
+    vol_ready = 1
+    -> 0
+}
+
+fn vol_can_read {
+    when vol_user == 0 { -> 1 }
+    when vol_u32(24) == vol_user { -> 1 }
+    perm = vol_u32(20)
+    when perm >= 4 { -> 1 }
+    -> 0
+}
+
+fn vol_can_write {
+    when vol_user == 0 { -> 1 }
+    when vol_u32(24) == vol_user { -> 1 }
+    -> 0
+}
+
+fn vol_open path flags {
+    vol_boot()
+    i = vol_find(path)
+    when i < 0 {
+        when flags > 1 { i = vol_add(path, 0) }
+    }
+    when i < 0 { -> 0 - 1 }
+    vol_load_ct(i)
+    when vol_can_read() == 0 { -> 0 - 1 }
+    when flags > 1 {
+        when vol_can_write() == 0 { -> 0 - 1 }
+        when flags > 511 {
+            vol_pu32(28, 0)
+            vol_save_ct(i)
+        }
+    }
+    poke64(vol_pos + (i + 3) * 8, 0)
+    -> i + 3
+}
+
+fn vol_read fd buf n {
+    i = fd - 3
+    when i < 0 { -> 0 - 1 }
+    vol_load_ct(i)
+    size = vol_u32(28)
+    lba = vol_u32(52)
+    pos = peek64(vol_pos + fd * 8)
+    left = size - pos
+    when n < left { left = n }
+    when left <= 0 { -> 0 }
+    when lba == 0 { -> 0 }
+    vol_seek(lba * 512 + pos)
+    got = syscall.read(vol_fd, buf, left)
+    when got > 0 { poke64(vol_pos + fd * 8, pos + got) }
+    -> got
+}
+
+fn vol_write fd buf n {
+    i = fd - 3
+    when i < 0 { -> 0 - 1 }
+    vol_load_ct(i)
+    when vol_can_write() == 0 { -> 0 - 1 }
+    when vol_u32(52) == 0 {
+        vol_pu32(52, vol_heap)
+        vol_pu32(56, 64)
+        vol_heap = vol_heap + 64
+        vol_save_super()
+    }
+    pos = peek64(vol_pos + fd * 8)
+    vol_seek(vol_u32(52) * 512 + pos)
+    wrote = syscall.write(vol_fd, buf, n)
+    when wrote > 0 {
+        pos = pos + wrote
+        poke64(vol_pos + fd * 8, pos)
+        when pos > vol_u32(28) { vol_pu32(28, pos) }
+        vol_pu32(48, vol_u32(48) + 1)
+        vol_save_ct(i)
+    }
+    -> wrote
+}
+
+fn vol_close fd {
+    when fd >= 0 {
+        when fd < 256 { poke64(vol_pos + fd * 8, 0) }
+    }
+    -> 0
+}
+
+fn vol_mkdir path {
+    vol_boot()
+    i = vol_add(path, 1)
+    when i < 0 { -> 0 - 1 }
+    -> 0
+}
+
+fn vol_unlink path {
+    vol_boot()
+    i = vol_find(path)
+    when i < 0 { -> 0 - 1 }
+    vol_load_ct(i)
+    when vol_can_write() == 0 { -> 0 - 1 }
+    when vol_u32(16) == 1 { -> 0 - 1 }
+    when vol_u32(16) == 3 { -> 0 - 1 }
+    vol_pu32(16, 2)
+    vol_save_ct(i)
+    -> 0
+}
+
+fn vol_rename a b {
+    vol_boot()
+    i = vol_find(a)
+    when i < 0 { -> 0 - 1 }
+    vol_load_ct(i)
+    when vol_can_write() == 0 { -> 0 - 1 }
+    vol_norm(b, vol_path)
+    vol_copy(vol_path, vol_ct + 128, 96)
+    vol_base(vol_path, vol_name)
+    vol_copy(vol_name, vol_ct + 64, 64)
+    vol_save_ct(i)
+    -> 0
+}
+
+fn vol_chdir path {
+    vol_boot()
+    i = vol_find(path)
+    when i < 0 { -> 0 - 1 }
+    vol_load_ct(i)
+    when vol_u32(12) != 2 { -> 0 - 1 }
+    vol_norm(path, vol_cwd)
+    -> 0
+}
+
+fn vol_getcwd dst n {
+    vol_boot()
+    vol_scopy(vol_cwd, dst)
+    -> dst
+}
+
+fn vol_child_of path dir {
+    n = 0
+    loop {
+        when peek(dir + n) == 0 { break }
+        n = n + 1
+    }
+    when n == 1 {
+        when peek(dir) == 47 {
+            when peek(path) != 47 { -> 0 }
+            when peek(path + 1) == 0 { -> 0 }
+            j = 1
+            loop {
+                when peek(path + j) == 0 { -> 1 }
+                when peek(path + j) == 47 { -> 0 }
+                j = j + 1
+            }
+        }
+    }
+    i = 0
+    loop {
+        when i >= n {
+            when peek(path + i) != 47 { -> 0 }
+            j = i + 1
+            loop {
+                when peek(path + j) == 0 { -> 1 }
+                when peek(path + j) == 47 { -> 0 }
+                j = j + 1
+            }
+        }
+        when peek(path + i) != peek(dir + i) { -> 0 }
+        i = i + 1
+    }
+    -> 0
+}
+
+fn vol_list path dents cap {
+    vol_boot()
+    vol_norm(path, vol_tmp)
+    parent = vol_find(vol_tmp)
+    when parent < 0 { -> 0 - 1 }
+    off = 0
+    i = 0
+    loop {
+        when i >= 128 { -> off }
+        vol_load_ct(i)
+        when vol_live() {
+            vol_copy(vol_ct + 128, vol_path, 96)
+            vol_copy(vol_ct + 64, vol_name, 64)
+            when vol_child_of(vol_path, vol_tmp) {
+                nl = 0
+                loop {
+                    when peek(vol_name + nl) == 0 { break }
+                    nl = nl + 1
+                }
+                reclen = 19 + nl + 1
+                when reclen - (reclen / 8) * 8 != 0 { reclen = reclen + 8 - (reclen - (reclen / 8) * 8) }
+                when off + reclen > cap { -> off }
+                z = 0
+                loop {
+                    when z >= reclen { break }
+                    poke(dents + off + z, 0)
+                    z = z + 1
+                }
+                poke(dents + off + 16, reclen - (reclen / 256) * 256)
+                poke(dents + off + 17, reclen / 256)
+                when vol_u32(12) == 2 { poke(dents + off + 18, 4) } otherwise { poke(dents + off + 18, 8) }
+                j = 0
+                loop {
+                    poke(dents + off + 19 + j, peek(vol_name + j))
+                    when peek(vol_name + j) == 0 { break }
+                    j = j + 1
+                }
+                off = off + reclen
+            }
+        }
+        i = i + 1
+    }
+    -> off
+}
+
+fn vol_gc {
+    vol_boot()
+    n = 0
+    i = 0
+    loop {
+        when i >= 128 { -> n }
+        vol_load_ct(i)
+        when vol_u32(0) == 1 {
+            when vol_u32(16) == 2 {
+                vol_pu32(0, 0)
+                vol_pu32(16, 0)
+                vol_save_ct(i)
+                n = n + 1
+            }
+        }
+        i = i + 1
+    }
+    -> n
+}
+
+fn vol_preserve path on {
+    vol_boot()
+    i = vol_find(path)
+    when i < 0 { -> 0 - 1 }
+    vol_load_ct(i)
+    when vol_can_write() == 0 { -> 0 - 1 }
+    when on {
+        when vol_u32(16) == 2 { vol_pu32(16, 3) }
+        when vol_u32(16) == 0 { vol_pu32(16, 1) }
+    } otherwise {
+        when vol_u32(16) == 3 { vol_pu32(16, 2) }
+        when vol_u32(16) == 1 { vol_pu32(16, 0) }
+    }
+    vol_save_ct(i)
+    -> 0
+}
+
+fn vol_set_user uid {
+    vol_user = uid
+    -> uid
+}
+
+fn vol_put path src n {
+    vol_boot()
+    fd = vol_open(path, 577)
+    when fd < 0 { -> 1 }
+    wrote = vol_write(fd, src, n)
+    vol_close(fd)
+    when wrote != n { -> 1 }
+    -> 0
+}
+
+fn vol_get path dst cap {
+    vol_boot()
+    fd = vol_open(path, 0)
+    when fd < 0 { -> 0 }
+    n = vol_read(fd, dst, cap)
+    vol_close(fd)
+    -> n
+}
+
+fn vol_size path {
+    vol_boot()
+    i = vol_find(path)
+    when i < 0 { -> 0 - 1 }
+    vol_load_ct(i)
+    -> vol_u32(28)
+}
+
+fn vol_organize {
+    vol_boot()
+    i = 0
+    loop {
+        when i >= 128 { -> 0 }
+        vol_load_ct(i)
+        when vol_live() {
+            vol_copy(vol_ct + 64, vol_name, 64)
+            k = 0
+            loop {
+                c = peek(vol_name + k)
+                when c == 0 { break }
+                putchar(c)
+                k = k + 1
+            }
+            putchar(32)
+            putchar(48 + vol_u32(32))
+            putchar(32)
+            putchar(48 + vol_u32(36))
+            putchar(32)
+            v = vol_u32(40)
+            when v >= 10 {
+                putchar(48 + v / 10 - (v / 100) * 10)
+            }
+            when v >= 100 {
+                putchar(48 + v / 100)
+            }
+            putchar(48 + v - (v / 10) * 10)
+            putchar(10)
+        }
+        i = i + 1
+    }
+    -> 0
+}

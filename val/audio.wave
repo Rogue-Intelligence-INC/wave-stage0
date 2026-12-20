@@ -1,0 +1,89 @@
+# AC97 playback written in Wave.
+
+use val/hw
+
+buf aud_pcm 20480
+buf aud_st 16
+
+fn aud_nam { -> peek32(aud_st) }
+fn aud_set_nam v { poke32(aud_st, v) }
+fn aud_nabm { -> peek32(aud_st + 4) }
+fn aud_set_nabm v { poke32(aud_st + 4, v) }
+fn aud_ok { -> peek32(aud_st + 8) }
+fn aud_set_ok v { poke32(aud_st + 8, v) }
+
+aud_set_nam(0)
+aud_set_nabm(0)
+aud_set_ok(0)
+
+fn val_audio_init {
+    when hw_bare() == 0 { -> 0 - 1 }
+    bus = 0
+    loop {
+        when bus >= 8 { -> 0 - 1 }
+        slot = 0
+        loop {
+            when slot >= 32 { break }
+            id = hw_pci_read(bus, slot, 0, 0)
+            when hw_and(id, 0xFFFF) != 0xFFFF {
+                cls = hw_pci_read(bus, slot, 0, 8)
+                when hw_shr(cls, 24) == 4 {
+                    hw_pci_enable(bus, slot, 0)
+                    bar0 = hw_pci_read(bus, slot, 0, 16)
+                    bar1 = hw_pci_read(bus, slot, 0, 20)
+                    when hw_bit(bar0, 0) == 1 {
+                        when hw_bit(bar1, 0) == 1 {
+                            aud_set_nam(bar0 - hw_and(bar0, 3))
+                            aud_set_nabm(bar1 - hw_and(bar1, 3))
+                            hw_outl(aud_nabm() + 44, hw_or(hw_inl(aud_nabm() + 44), 2))
+                            hw_outw(aud_nam(), 1)
+                            hw_outw(aud_nam() + 2, 0)
+                            hw_outw(aud_nam() + 24, 0x0808)
+                            hw_outw(aud_nam() + 44, 48000)
+                            aud_set_ok(1)
+                            -> 0
+                        }
+                    }
+                }
+            }
+            slot = slot + 1
+        }
+        bus = bus + 1
+    }
+    -> 0 - 1
+}
+
+fn val_audio_beep {
+    when hw_bare() == 0 { -> 0 - 1 }
+    when aud_ok() == 0 {
+        when val_audio_init() != 0 { -> 0 - 1 }
+    }
+    i = 0
+    loop {
+        when i >= 4800 { break }
+        s = 8000
+        when (i / 24) - ((i / 24) / 2) * 2 == 0 { s = 0 - 8000 }
+        v = s
+        when v < 0 { v = v + 0x10000 }
+        aud_pcm[i * 4] = v - (v / 256) * 256
+        aud_pcm[i * 4 + 1] = v / 256
+        aud_pcm[i * 4 + 2] = v - (v / 256) * 256
+        aud_pcm[i * 4 + 3] = v / 256
+        i = i + 1
+    }
+    hw_to(0x1230000, aud_pcm, 19200)
+    bd = 0x1232000
+    hw_w32(bd, 0x1230000)
+    hw_w32(bd + 4, 9600 + 0x80000000)
+    hw_outb(aud_nabm() + 27, 2)
+    hw_outl(aud_nabm() + 16, bd)
+    hw_outb(aud_nabm() + 21, 0)
+    hw_outb(aud_nabm() + 27, 1)
+    start = bridge.ticks()
+    loop {
+        when hw_and(hw_inw(aud_nabm() + 22), 8) != 0 { break }
+        when bridge.ticks() >= start + 400 { break }
+    }
+    hw_outb(aud_nabm() + 27, 0)
+    -> 0
+}

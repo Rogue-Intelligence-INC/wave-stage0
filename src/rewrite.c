@@ -1,4 +1,5 @@
 #include "wave.h"
+#include "gpu.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -157,7 +158,8 @@ static Op *rw_expr(Expr *e, Op *fr) {
             strncmp(e->name, "ui.", 3) == 0 || strcmp(e->name, "render") == 0 || strcmp(e->name, "save") == 0 ||
             strncmp(e->name, "platform.", 9) == 0 || strncmp(e->name, "compat.", 7) == 0 ||
             strncmp(e->name, "bridge.", 7) == 0 || strncmp(e->name, "bare.", 5) == 0 ||
-            strncmp(e->name, "fs.", 3) == 0 || strncmp(e->name, "sys.", 4) == 0) {
+            strncmp(e->name, "fs.", 3) == 0 || strncmp(e->name, "sys.", 4) == 0 ||
+            strncmp(e->name, "gl.", 3) == 0) {
             Op *o = new_op(OP_EFFECT);
             strncpy(o->sys, e->name, sizeof(o->sys) - 1);
             o->nargs = e->nargs;
@@ -409,7 +411,7 @@ static Op *rw_stmt(Stmt *s, Op *fr) {
             strncmp(s->name, "platform.", 9) == 0 || strncmp(s->name, "compat.", 7) == 0 ||
             strncmp(s->name, "bridge.", 7) == 0 || strncmp(s->name, "bare.", 5) == 0 ||
             strncmp(s->name, "fs.", 3) == 0 || strncmp(s->name, "sys.", 4) == 0 ||
-            strncmp(s->name, "fate.", 5) == 0) {
+            strncmp(s->name, "fate.", 5) == 0 || strncmp(s->name, "gl.", 3) == 0) {
             Op *o = new_op(OP_EFFECT);
             strncpy(o->sys, s->name, sizeof(o->sys) - 1);
             o->nargs = s->nargs;
@@ -614,6 +616,218 @@ static Op *rw_fn(Stmt *s) {
     return fr;
 }
 
+static int op_is_load(Op *o, const char *name) {
+    return o && o->kind == OP_LOAD && o->a && o->a->kind == OP_REF &&
+           o->a->ref == REF_VAR && strcmp(o->a->name, name) == 0;
+}
+
+static int op_is_lit(Op *o, int64_t *v) {
+    if (!o || o->kind != OP_LIT || o->ty != TY_INT) return 0;
+    if (v) *v = o->ival;
+    return 1;
+}
+
+static int op_is_alu(Op *o, const char *op) {
+    return o && o->kind == OP_ALU && strcmp(o->op, op) == 0;
+}
+
+static int match_index_addr(Op *addr, const char *iname, Op **base) {
+    Op *idx = NULL, *b = NULL;
+    if (!op_is_alu(addr, "+")) return 0;
+    if (op_is_alu(addr->b, "*")) {
+        b = addr->a;
+        idx = addr->b;
+    } else if (op_is_alu(addr->a, "*")) {
+        b = addr->b;
+        idx = addr->a;
+    } else {
+        return 0;
+    }
+    if (op_is_load(idx->a, iname) && op_is_lit(idx->b, NULL) && idx->b->ival == 8) {
+        *base = b;
+        return 1;
+    }
+    if (op_is_load(idx->b, iname) && op_is_lit(idx->a, NULL) && idx->a->ival == 8) {
+        *base = b;
+        return 1;
+    }
+    return 0;
+}
+
+static int match_fill_val(Op *v, const char *iname, int64_t *start, int64_t *step) {
+    int64_t k = 0;
+    if (op_is_load(v, iname)) {
+        *start = 0;
+        *step = 1;
+        return 1;
+    }
+    if (op_is_lit(v, &k)) {
+        *start = k;
+        *step = 0;
+        return 1;
+    }
+    if (op_is_alu(v, "*")) {
+        if (op_is_load(v->a, iname) && op_is_lit(v->b, &k)) {
+            *start = 0;
+            *step = k;
+            return 1;
+        }
+        if (op_is_load(v->b, iname) && op_is_lit(v->a, &k)) {
+            *start = 0;
+            *step = k;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static Op *gpu_effect(const char *sys, int nargs) {
+    Op *o = new_op(OP_EFFECT);
+    strncpy(o->sys, sys, sizeof(o->sys) - 1);
+    o->nargs = nargs;
+    return o;
+}
+
+static Op *store_var(const char *name, Op *val) {
+    Op *o = new_op(OP_STORE);
+    o->a = rw_ref_var(name);
+    o->b = val;
+    return o;
+}
+
+static int match_break_limit(Op *wh, const char *iname, Op **nexpr) {
+    Op *cmp, *body;
+    if (!wh || wh->kind != OP_FRAME || wh->frame != FR_DECIDE || wh->c) return 0;
+    cmp = wh->a;
+    body = wh->b;
+    if (!cmp || cmp->kind != OP_CMP || strcmp(cmp->op, ">=") != 0) return 0;
+    if (!op_is_load(cmp->a, iname)) return 0;
+    if (!body || body->kind != OP_SEQ || body->nlist != 1) return 0;
+    if (!body->list[0] || body->list[0]->kind != OP_LEAVE || body->list[0]->leave != LV_BREAK) return 0;
+    *nexpr = cmp->b;
+    return 1;
+}
+
+static int match_inc(Op *st, const char *iname) {
+    if (!st || st->kind != OP_STORE || !st->a || st->a->kind != OP_REF) return 0;
+    if (strcmp(st->a->name, iname) != 0) return 0;
+    return op_is_alu(st->b, "+") &&
+           ((op_is_load(st->b->a, iname) && op_is_lit(st->b->b, NULL) && st->b->b->ival == 1) ||
+            (op_is_load(st->b->b, iname) && op_is_lit(st->b->a, NULL) && st->b->a->ival == 1));
+}
+
+static Op *try_lower_loop(Op *seq, int at) {
+    Op *lp, *body, *nexpr = NULL, *base = NULL, *base2 = NULL, *job, *seti, *out;
+    const char *iname = NULL;
+    int64_t start = 0, step = 1, nlit = 0;
+    int i;
+    if (!seq || seq->kind != OP_SEQ || at < 1) return NULL;
+    lp = seq->list[at];
+    if (!lp || lp->kind != OP_FRAME || lp->frame != FR_LOOP) return NULL;
+    body = lp->a;
+    if (!body || body->kind != OP_SEQ || body->nlist != 3) return NULL;
+    if (seq->list[at - 1] && seq->list[at - 1]->kind == OP_STORE &&
+        seq->list[at - 1]->a && seq->list[at - 1]->a->kind == OP_REF &&
+        op_is_lit(seq->list[at - 1]->b, NULL) && seq->list[at - 1]->b->ival == 0) {
+        iname = seq->list[at - 1]->a->name;
+    }
+    if (!iname) return NULL;
+    if (!match_break_limit(body->list[0], iname, &nexpr)) return NULL;
+    if (!match_inc(body->list[2], iname)) return NULL;
+    if (op_is_lit(nexpr, &nlit) && nlit < GPU_LOOP_MIN) return NULL;
+
+    if (body->list[1] && body->list[1]->kind == OP_POKE64 &&
+        match_index_addr(body->list[1]->a, iname, &base) &&
+        match_fill_val(body->list[1]->b, iname, &start, &step)) {
+        job = gpu_effect("gpu.fill", 4);
+        job->args[0] = base;
+        job->args[1] = nexpr;
+        job->args[2] = new_op(OP_LIT);
+        job->args[2]->ival = start;
+        job->args[2]->ty = TY_INT;
+        job->args[3] = new_op(OP_LIT);
+        job->args[3]->ival = step;
+        job->args[3]->ty = TY_INT;
+    } else if (body->list[1] && body->list[1]->kind == OP_POKE64 &&
+               match_index_addr(body->list[1]->a, iname, &base) &&
+               body->list[1]->b && body->list[1]->b->kind == OP_ALU &&
+               (strcmp(body->list[1]->b->op, "+") == 0 || strcmp(body->list[1]->b->op, "-") == 0 ||
+                strcmp(body->list[1]->b->op, "*") == 0) &&
+               body->list[1]->b->a && body->list[1]->b->a->kind == OP_PEEK64 &&
+               body->list[1]->b->b && body->list[1]->b->b->kind == OP_PEEK64 &&
+               match_index_addr(body->list[1]->b->a->a, iname, &base2)) {
+        Op *base3 = NULL;
+        const char *sys = "gpu.add";
+        if (!match_index_addr(body->list[1]->b->b->a, iname, &base3)) return NULL;
+        if (strcmp(body->list[1]->b->op, "*") == 0) sys = "gpu.mul";
+        if (strcmp(body->list[1]->b->op, "-") == 0) sys = "gpu.sub";
+        job = gpu_effect(sys, 4);
+        job->args[0] = base2;
+        job->args[1] = base3;
+        job->args[2] = base;
+        job->args[3] = nexpr;
+    } else if (body->list[1] && body->list[1]->kind == OP_STORE &&
+               body->list[1]->a && body->list[1]->a->kind == OP_REF &&
+               op_is_alu(body->list[1]->b, "+") &&
+               op_is_load(body->list[1]->b->a, body->list[1]->a->name) &&
+               body->list[1]->b->b && body->list[1]->b->b->kind == OP_PEEK64 &&
+               match_index_addr(body->list[1]->b->b->a, iname, &base)) {
+        int found0 = 0;
+        for (i = at - 1; i >= 0 && i >= at - 3; i--) {
+            if (seq->list[i] && seq->list[i]->kind == OP_STORE && seq->list[i]->a &&
+                seq->list[i]->a->kind == OP_REF &&
+                strcmp(seq->list[i]->a->name, body->list[1]->a->name) == 0 &&
+                op_is_lit(seq->list[i]->b, NULL) && seq->list[i]->b->ival == 0) {
+                found0 = 1;
+                break;
+            }
+        }
+        if (!found0) return NULL;
+        job = gpu_effect("gpu.sum", 2);
+        job->args[0] = base;
+        job->args[1] = nexpr;
+        seti = store_var(iname, nexpr);
+        out = new_op(OP_SEQ);
+        add_item(out, store_var(body->list[1]->a->name, job));
+        add_item(out, seti);
+        return out;
+    } else {
+        return NULL;
+    }
+    seti = store_var(iname, nexpr);
+    out = new_op(OP_SEQ);
+    add_item(out, job);
+    add_item(out, seti);
+    return out;
+}
+
+static void gpu_lower_op(Op *o);
+
+static void gpu_lower_seq(Op *seq) {
+    int i;
+    if (!seq || seq->kind != OP_SEQ) return;
+    for (i = 0; i < seq->nlist; i++) {
+        Op *rep;
+        gpu_lower_op(seq->list[i]);
+        rep = try_lower_loop(seq, i);
+        if (rep) seq->list[i] = rep;
+    }
+}
+
+static void gpu_lower_op(Op *o) {
+    int i;
+    if (!o) return;
+    if (o->kind == OP_SEQ) {
+        gpu_lower_seq(o);
+        return;
+    }
+    gpu_lower_op(o->a);
+    gpu_lower_op(o->b);
+    gpu_lower_op(o->c);
+    for (i = 0; i < o->nlist; i++) gpu_lower_op(o->list[i]);
+    for (i = 0; i < o->nargs; i++) gpu_lower_op(o->args[i]);
+}
+
 Op *rewrite_program(Program *P) {
     g_ngames = 0;
     g_nons = 0;
@@ -647,5 +861,6 @@ Op *rewrite_program(Program *P) {
     }
     prog->a = body;
     add_item(root, prog);
+    gpu_lower_op(root);
     return root;
 }

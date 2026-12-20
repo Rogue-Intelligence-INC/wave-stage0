@@ -1,6 +1,25 @@
 # Fate bootloader. Memory, detect, layout, pools, then jump to the kernel.
 
+use val/store
+use val/fs
+use val/driver
+use val/svc
+
 buf vmem 128
+buf vexp 192
+buf vpath 96
+
+fn val_path_fate {
+    s = "out/val_fate.mem"
+    n = len(s)
+    i = 0
+    loop {
+        when i >= n { break }
+        vpath[i] = s[i]
+        i = i + 1
+    }
+    vpath[n] = 0
+}
 boot_kind = 0
 boot_mode_bits = 64
 val_kernel_base = 0x401000
@@ -30,19 +49,56 @@ fn val_mem_save {
     vmem_put(88, fate.r())
     vmem_put(96, fate.limit())
     vmem_put(104, boot_mode_bits)
-    fd = syscall.open("out/val_fate.mem", 577, 420)
-    when fd < 0 { -> 1 }
-    syscall.write(fd, vmem, 112)
-    syscall.close(fd)
-    -> 0
+    poke(vexp, 86)
+    poke(vexp + 1, 65)
+    poke(vexp + 2, 76)
+    poke(vexp + 3, 69)
+    poke(vexp + 4, 88)
+    poke(vexp + 5, 80)
+    poke(vexp + 6, 48)
+    poke(vexp + 7, 49)
+    poke64(vexp + 8, 1)
+    poke64(vexp + 16, peek32(12288))
+    poke64(vexp + 24, fate.i())
+    poke64(vexp + 32, fate.e())
+    poke64(vexp + 40, fate.r())
+    poke64(vexp + 48, fate.quality())
+    poke64(vexp + 56, 112)
+    i = 0
+    loop {
+        when i >= 112 { break }
+        poke(vexp + 64 + i, peek(vmem + i))
+        i = i + 1
+    }
+    val_path_fate()
+    -> vfs_put(vpath, vexp, 176)
 }
 
 fn val_mem_load {
-    fd = syscall.open("out/val_fate.mem", 0, 0)
-    when fd < 0 { -> 0 }
-    n = syscall.read(fd, vmem, 112)
-    syscall.close(fd)
+    val_path_fate()
+    n = vfs_get(vpath, vexp, 192)
     when n < 112 { -> 0 }
+    when peek(vexp) == 86 {
+        when peek(vexp + 1) == 65 {
+            when peek(vexp + 3) == 69 {
+                when n < 176 { -> 0 }
+                i = 0
+                loop {
+                    when i >= 112 { break }
+                    poke(vmem + i, peek(vexp + 64 + i))
+                    i = i + 1
+                }
+                when vmem_get(0) != 0x56414C4641544531 { -> 0 }
+                -> 1
+            }
+        }
+    }
+    i = 0
+    loop {
+        when i >= 112 { break }
+        poke(vmem + i, peek(vexp + i))
+        i = i + 1
+    }
     when vmem_get(0) != 0x56414C4641544531 { -> 0 }
     -> 1
 }
@@ -50,6 +106,11 @@ fn val_mem_load {
 fn val_hw_changed {
     when platform.probe() != vmem_get(8) { -> 1 }
     when peek32(12292) != vmem_get(32) { -> 1 }
+    when platform.probe() == 3 {
+        when peek32(12812) != 0 {
+            when val_driver_load() == 0 { -> 1 }
+        }
+    }
     -> 0
 }
 
@@ -60,6 +121,8 @@ fn val_detect {
     bare.full_init()
     fate.observe()
     val_gpu_probe()
+    val_driver_boot()
+    val_svc_boot(0)
 }
 
 fn val_apply_memory {
@@ -89,6 +152,8 @@ fn val_init_pools {
 
 fn val_fate_boot verbose {
     fate on
+    bits = peek32(12328)
+    when bits > 0 { boot_mode_bits = bits }
     when verbose { out "[Fate] wake\n" }
     when val_mem_load() {
         when val_hw_changed() == 0 {
@@ -99,6 +164,8 @@ fn val_fate_boot verbose {
             bare.full_init()
             fate.observe()
             val_gpu_probe()
+            val_driver_boot()
+            val_svc_boot(verbose)
             when verbose { out "[Fate] memory restore, fast boot\n" }
         } otherwise {
             boot_kind = 1
@@ -121,12 +188,25 @@ fn val_fate_boot verbose {
         out boot_mode_bits
         out "[Fate] gpu "
         out val_gpu_ok
+        out "[Fate] gpu backend "
+        out gpu.backend()
+        out "[Fate] gpu vendor "
+        out gpu.vendor()
+        out "[Fate] gpu display "
+        out gpu.display()
+        out "[Fate] gl "
+        out gpu.gl()
+        out "[Fate] devices "
+        out dev_count()
+        out "[Fate] drivers "
+        out drv_bound
         out "[Fate] tile pools "
         out tile.pools()
         out "[Fate] kernel "
         out val_kernel_base
     }
     val_mem_save()
+    val_store_boot()
     when verbose { out "[Fate] jump kernel\n" }
     -> boot_kind
 }

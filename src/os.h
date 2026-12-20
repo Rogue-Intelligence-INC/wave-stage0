@@ -24,6 +24,8 @@
 #define OS_COMPAT_FLAGS    0x3018
 #define OS_HELPER_ALIVE    0x301C
 #define OS_REFRESH_FN      0x3020
+#define OS_CPU_BITS        0x3028
+#define OS_BOOT_STAGE      0x302C
 
 #define OS_PLATFORM_LINUX  1
 #define OS_COMPAT_DISPLAY  1

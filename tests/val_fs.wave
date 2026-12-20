@@ -1,7 +1,28 @@
 use val/fs
-vfs_mkdir("out/val_fs_dir")
-vfs_cp("gates/hello.wave", "out/val_fs_dir/hello.wave")
-vfs_list("out/val_fs_dir")
-vfs_rm("out/val_fs_dir/hello.wave")
-vfs_rm("out/val_fs_dir")
+
+buf t1 96
+buf t2 96
+
+fn put_str s dst {
+    n = len(s)
+    i = 0
+    loop {
+        when i >= n { break }
+        dst[i] = s[i]
+        i = i + 1
+    }
+    dst[i] = 0
+}
+
+put_str("out/val_fs_dir", t1)
+vfs_mkdir(t1)
+put_str("gates/hello.wave", t1)
+put_str("out/val_fs_dir/hello.wave", t2)
+vfs_cp(t1, t2)
+put_str("out/val_fs_dir", t1)
+vfs_list(t1)
+put_str("out/val_fs_dir/hello.wave", t1)
+vfs_rm(t1)
+put_str("out/val_fs_dir", t1)
+vfs_rm(t1)
 out "ok\n"

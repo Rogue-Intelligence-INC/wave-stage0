@@ -1,0 +1,201 @@
+# Bare machine access. Wave drivers read and write hardware through these helpers.
+# The kernel only moves PCI, MMIO, ports, and physical bytes.
+
+fn hw_bare {
+    -> platform.probe() == 3
+}
+
+fn hw_pow2 n {
+    v = 1
+    i = 0
+    loop {
+        when i >= n { -> v }
+        v = v + v
+        i = i + 1
+    }
+    -> v
+}
+
+fn hw_shr v n {
+    -> v / hw_pow2(n)
+}
+
+fn hw_shl v n {
+    -> v * hw_pow2(n)
+}
+
+fn hw_bit v n {
+    x = hw_shr(v, n)
+    -> x - (x / 2) * 2
+}
+
+fn hw_and a b {
+    r = 0
+    bit = 1
+    i = 0
+    loop {
+        when i >= 32 { -> r }
+        when hw_bit(a, i) == 1 {
+            when hw_bit(b, i) == 1 { r = r + bit }
+        }
+        bit = bit + bit
+        i = i + 1
+    }
+    -> r
+}
+
+fn hw_or a b {
+    -> a + b - hw_and(a, b)
+}
+
+fn hw_pci_loc bus slot func {
+    -> bus * 65536 + slot * 256 + func
+}
+
+fn hw_pci_read bus slot func off {
+    when hw_bare() == 0 { -> 0 }
+    -> syscall.hw(0, hw_pci_loc(bus, slot, func), off)
+}
+
+fn hw_pci_write bus slot func off val {
+    when hw_bare() == 0 { -> 0 }
+    -> syscall.hw(1, hw_pci_loc(bus, slot, func), off + val * 256)
+}
+
+fn hw_pci_enable bus slot func {
+    cmd = hw_pci_read(bus, slot, func, 4)
+    hw_pci_write(bus, slot, func, 4, hw_or(cmd, 7))
+}
+
+fn hw_r8 addr {
+    -> syscall.hw(2, addr, 0)
+}
+
+fn hw_w8 addr val {
+    -> syscall.hw(3, addr, val)
+}
+
+fn hw_r32 addr {
+    -> syscall.hw(4, addr, 0)
+}
+
+fn hw_w32 addr val {
+    -> syscall.hw(5, addr, val)
+}
+
+fn hw_r64 addr {
+    -> syscall.hw(6, addr, 0)
+}
+
+fn hw_w64 addr val {
+    -> syscall.hw(7, addr, val)
+}
+
+fn hw_inb port {
+    -> syscall.hw(8, port, 0)
+}
+
+fn hw_outb port val {
+    -> syscall.hw(9, port, val)
+}
+
+fn hw_inw port {
+    -> syscall.hw(10, port, 0)
+}
+
+fn hw_outw port val {
+    -> syscall.hw(11, port, val)
+}
+
+fn hw_inl port {
+    -> syscall.hw(12, port, 0)
+}
+
+fn hw_outl port val {
+    -> syscall.hw(13, port, val)
+}
+
+fn hw_from phys dst n {
+    -> syscall.hw(15, phys, dst + n * 1048576)
+}
+
+fn hw_to phys src n {
+    -> syscall.hw(16, phys, src + n * 1048576)
+}
+
+fn hw_bar bus slot func off {
+    lo = hw_pci_read(bus, slot, func, off)
+    when hw_bit(lo, 0) == 1 { -> 0 }
+    addr = lo - hw_and(lo, 15)
+    when hw_and(lo, 6) == 4 {
+        addr = addr + hw_shl(hw_pci_read(bus, slot, func, off + 4), 32)
+    }
+    -> addr
+}
+
+fn hw_wait32 addr mask want spins {
+    i = 0
+    loop {
+        when i >= spins { -> 0 - 1 }
+        when hw_and(hw_r32(addr), mask) == want { -> 0 }
+        i = i + 1
+    }
+    -> 0 - 1
+}
+
+fn hw_delay ms {
+    start = bridge.ticks()
+    loop {
+        when bridge.ticks() >= start + ms { -> 0 }
+    }
+    -> 0
+}
+
+buf hw_z 2048
+
+fn hw_zero phys n {
+    i = 0
+    loop {
+        when i >= 2048 { break }
+        poke(hw_z + i, 0)
+        i = i + 1
+    }
+    off = 0
+    loop {
+        when off >= n { -> 0 }
+        chunk = n - off
+        when chunk > 2048 { chunk = 2048 }
+        hw_to(phys + off, hw_z, chunk)
+        off = off + chunk
+    }
+    -> 0
+}
+
+fn hw_wait_ms addr mask want ms {
+    start = bridge.ticks()
+    loop {
+        when hw_and(hw_r32(addr), mask) == want { -> 0 }
+        when bridge.ticks() >= start + ms { -> 0 - 1 }
+    }
+    -> 0 - 1
+}
+
+fn hw_u32le b off {
+    -> b[off] + b[off + 1] * 256 + b[off + 2] * 65536 + b[off + 3] * 16777216
+}
+
+fn hw_g32 b off {
+    -> peek32(b + off)
+}
+
+fn hw_s32 b off v {
+    poke32(b + off, v)
+}
+
+fn hw_g64 b off {
+    -> peek64(b + off)
+}
+
+fn hw_s64 b off v {
+    poke64(b + off, v)
+}

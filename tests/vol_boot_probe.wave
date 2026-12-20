@@ -1,0 +1,3 @@
+use val/vol
+out vol_boot()
+out "booted"

@@ -1,0 +1,28 @@
+# Wave owns net, USB, audio, and secondary disk after boot.
+
+use val/hw
+use val/net
+use val/usb
+use val/audio
+use val/disk
+
+fn val_svc_boot verbose {
+    when hw_bare() == 0 { -> 0 }
+    val_disk_init()
+    n = val_net_init()
+    when verbose {
+        out "NET "
+        out val_net_ip()
+    }
+    u = val_usb_init()
+    when verbose {
+        out "USB "
+        out u
+    }
+    a = val_audio_init()
+    when verbose {
+        out "AUDIO "
+        out a == 0
+    }
+    -> n
+}

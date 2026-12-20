@@ -1,8 +1,18 @@
-# Val filesystem. Directory, file, and path operations use Wave syscalls.
+# Val filesystem. Hosted Val uses the VALVOL2 volume. Bare Val uses kernel syscalls.
+# Fate storage observes each access and schedules placement.
+
+use val/store
+use val/vol
+
+fn vfs_bare {
+    -> platform.probe() == 3
+}
 
 buf vfs_io 4096
 buf vfs_dents 4096
 buf vfs_cwd 256
+buf vfs_full 128
+buf vfs_head 64
 
 fn vfs_puts addr {
     i = 0
@@ -15,6 +25,57 @@ fn vfs_puts addr {
     putchar(10)
 }
 
+fn vfs_num n {
+    when n < 0 {
+        putchar(45)
+        n = 0 - n
+    }
+    when n >= 10 { vfs_num(n / 10) }
+    putchar(48 + n - (n / 10) * 10)
+}
+
+fn vfs_putn addr {
+    i = 0
+    loop {
+        c = peek(addr + i)
+        when c == 0 { -> i }
+        putchar(c)
+        i = i + 1
+    }
+    -> i
+}
+
+fn vfs_join dir name dst {
+    i = 0
+    loop {
+        c = dir[i]
+        poke(dst + i, c)
+        when c == 0 { break }
+        i = i + 1
+        when i > 94 { break }
+    }
+    when i > 0 {
+        when peek(dst + i - 1) != 47 {
+            poke(dst + i, 47)
+            i = i + 1
+        }
+    }
+    j = 0
+    loop {
+        c = name[j]
+        poke(dst + i, c)
+        when c == 0 { -> i }
+        i = i + 1
+        j = j + 1
+        when i > 94 {
+            poke(dst + 95, 0)
+            -> 95
+        }
+    }
+    poke(dst + i, 0)
+    -> i
+}
+
 fn vfs_skip_dot name {
     when peek(name) != 46 { -> 0 }
     when peek(name + 1) == 0 { -> 1 }
@@ -24,77 +85,203 @@ fn vfs_skip_dot name {
     -> 0
 }
 
-fn vfs_list path {
-    fd = syscall.open(path, 0, 0)
-    when fd < 0 { -> 1 }
-    loop {
-        n = syscall.getdents(fd, vfs_dents, 4096)
-        when n <= 0 { break }
-        off = 0
-        loop {
-            when off >= n { break }
-            reclen = peek(vfs_dents + off + 16) + peek(vfs_dents + off + 17) * 256
-            when reclen <= 0 { break }
-            name = vfs_dents + off + 19
-            when vfs_skip_dot(name) == 0 { vfs_puts(name) }
-            off = off + reclen
-        }
+fn vfs_open path flags {
+    when vfs_bare() { -> syscall.open(path, flags, 420) }
+    -> vol_open(path, flags)
+}
+
+fn vfs_read fd buf n {
+    when vfs_bare() { -> syscall.read(fd, buf, n) }
+    -> vol_read(fd, buf, n)
+}
+
+fn vfs_write fd buf n {
+    when vfs_bare() { -> syscall.write(fd, buf, n) }
+    -> vol_write(fd, buf, n)
+}
+
+fn vfs_close fd {
+    when vfs_bare() { -> syscall.close(fd) }
+    -> vol_close(fd)
+}
+
+fn vfs_dents_of path buf cap {
+    when vfs_bare() {
+        fd = syscall.open(path, 0, 0)
+        when fd < 0 { -> 0 - 1 }
+        n = syscall.getdents(fd, buf, cap)
+        syscall.close(fd)
+        -> n
     }
-    syscall.close(fd)
+    -> vol_list(path, buf, cap)
+}
+
+fn vfs_list path {
+    store_touch(path, 1)
+    n = vfs_dents_of(path, vfs_dents, 4096)
+    when n < 0 { -> 1 }
+    off = 0
+    loop {
+        when off >= n { break }
+        reclen = peek(vfs_dents + off + 16) + peek(vfs_dents + off + 17) * 256
+        when reclen <= 0 { break }
+        name = vfs_dents + off + 19
+        when vfs_skip_dot(name) == 0 { vfs_puts(name) }
+        off = off + reclen
+    }
+    -> 0
+}
+
+fn vfs_list_fate path {
+    store_touch(path, 1)
+    n = vfs_dents_of(path, vfs_dents, 4096)
+    when n < 0 { -> 1 }
+    off = 0
+    loop {
+        when off >= n { break }
+        reclen = peek(vfs_dents + off + 16) + peek(vfs_dents + off + 17) * 256
+        when reclen <= 0 { break }
+        name = vfs_dents + off + 19
+        when vfs_skip_dot(name) == 0 {
+            vfs_join(path, name, vfs_full)
+            store_touch(vfs_full, 1)
+            vfs_putn(name)
+            putchar(32)
+            vfs_num(store_pool_of(vfs_full))
+            putchar(32)
+            vfs_num(store_medium_of(vfs_full))
+            putchar(32)
+            vfs_num(store_importance_of(vfs_full))
+            putchar(10)
+        }
+        off = off + reclen
+    }
     -> 0
 }
 
 fn vfs_pwd {
-    syscall.getcwd(vfs_cwd, 256)
+    when vfs_bare() { syscall.getcwd(vfs_cwd, 256) }
+    otherwise { vol_getcwd(vfs_cwd, 256) }
     vfs_puts(vfs_cwd)
     -> 0
 }
 
 fn vfs_cd path {
-    -> syscall.chdir(path)
+    when vfs_bare() { -> syscall.chdir(path) }
+    -> vol_chdir(path)
 }
 
 fn vfs_mkdir path {
-    -> syscall.mkdir(path, 493)
+    when vfs_bare() { rc = syscall.mkdir(path, 493) }
+    otherwise { rc = vol_mkdir(path) }
+    when rc == 0 { store_touch(path, 3) }
+    -> rc
 }
 
 fn vfs_rm path {
-    rc = syscall.unlink(path)
-    when rc == 0 { -> 0 }
-    -> syscall.rmdir(path)
+    when vfs_bare() { rc = syscall.unlink(path) }
+    otherwise { rc = vol_unlink(path) }
+    when rc == 0 {
+        store_touch(path, 4)
+        -> 0
+    }
+    when vfs_bare() { rc = syscall.rmdir(path) }
+    otherwise { rc = vol_unlink(path) }
+    when rc == 0 { store_touch(path, 4) }
+    -> rc
 }
 
 fn vfs_mv a b {
-    -> syscall.rename(a, b)
+    when vfs_bare() { rc = syscall.rename(a, b) }
+    otherwise { rc = vol_rename(a, b) }
+    when rc == 0 {
+        store_touch(a, 4)
+        store_touch(b, 3)
+    }
+    -> rc
+}
+
+fn vfs_printable n {
+    i = 0
+    loop {
+        when i >= n { -> 1 }
+        c = peek(vfs_head + i)
+        when c == 0 { -> 0 }
+        when c < 9 { -> 0 }
+        when c > 13 {
+            when c < 32 { -> 0 }
+        }
+        i = i + 1
+    }
+    -> 1
+}
+
+fn vfs_magic4 a b c d {
+    when peek(vfs_head) != a { -> 0 }
+    when peek(vfs_head + 1) != b { -> 0 }
+    when peek(vfs_head + 2) != c { -> 0 }
+    when peek(vfs_head + 3) != d { -> 0 }
+    -> 1
 }
 
 fn vfs_cat path {
-    fd = syscall.open(path, 0, 0)
+    store_touch(path, 1)
+    fd = vfs_open(path, 0)
     when fd < 0 { -> 1 }
+    n = vfs_read(fd, vfs_head, 16)
+    when n <= 0 {
+        vfs_close(fd)
+        -> 0
+    }
+    when vfs_magic4(87, 65, 86, 69) {
+        out "WAVE file\n"
+        vfs_close(fd)
+        -> 0
+    }
+    when vfs_magic4(86, 65, 76, 69) {
+        out "Fate experience\n"
+        vfs_close(fd)
+        -> 0
+    }
+    when vfs_magic4(86, 65, 76, 86) {
+        out "VALVOL2 volume\n"
+        vfs_close(fd)
+        -> 0
+    }
+    when vfs_printable(n) == 0 {
+        out "binary container\n"
+        vfs_num(n)
+        putchar(10)
+        vfs_close(fd)
+        -> 0
+    }
+    syscall.write(1, vfs_head, n)
     loop {
-        n = syscall.read(fd, vfs_io, 4096)
+        n = vfs_read(fd, vfs_io, 4096)
         when n <= 0 { break }
         syscall.write(1, vfs_io, n)
     }
-    syscall.close(fd)
+    vfs_close(fd)
     -> 0
 }
 
 fn vfs_cp src dst {
-    in = syscall.open(src, 0, 0)
+    store_touch(src, 1)
+    in = vfs_open(src, 0)
     when in < 0 { -> 1 }
-    outfd = syscall.open(dst, 577, 420)
+    outfd = vfs_open(dst, 577)
     when outfd < 0 {
-        syscall.close(in)
+        vfs_close(in)
         -> 1
     }
     loop {
-        n = syscall.read(in, vfs_io, 4096)
+        n = vfs_read(in, vfs_io, 4096)
         when n <= 0 { break }
-        syscall.write(outfd, vfs_io, n)
+        vfs_write(outfd, vfs_io, n)
     }
-    syscall.close(in)
-    syscall.close(outfd)
+    vfs_close(in)
+    vfs_close(outfd)
+    store_touch(dst, 3)
     -> 0
 }
 
@@ -113,6 +300,10 @@ fn vfs_digits addr {
 
 fn vfs_ps {
     out "  PID\n"
+    when vfs_bare() {
+        out "1\n"
+        -> 0
+    }
     fd = syscall.open("/proc", 0, 0)
     when fd < 0 { -> 1 }
     loop {
@@ -130,4 +321,48 @@ fn vfs_ps {
     }
     syscall.close(fd)
     -> 0
+}
+
+fn vfs_gc {
+    when vfs_bare() { -> syscall.gc() }
+    -> vol_gc()
+}
+
+fn vfs_preserve path on {
+    when vfs_bare() {
+        -> syscall.preserve(path, on)
+    }
+    -> vol_preserve(path, on)
+}
+
+fn vfs_organize {
+    when vfs_bare() {
+        argp = vfs_cwd
+        poke(argp, 47)
+        poke(argp + 1, 0)
+        -> vfs_list_fate(argp)
+    }
+    -> vol_organize()
+}
+
+fn vfs_put path src n {
+    when vfs_bare() {
+        fd = syscall.open(path, 577, 420)
+        when fd < 0 { -> 1 }
+        syscall.write(fd, src, n)
+        syscall.close(fd)
+        -> 0
+    }
+    -> vol_put(path, src, n)
+}
+
+fn vfs_get path dst cap {
+    when vfs_bare() {
+        fd = syscall.open(path, 0, 0)
+        when fd < 0 { -> 0 }
+        n = syscall.read(fd, dst, cap)
+        syscall.close(fd)
+        -> n
+    }
+    -> vol_get(path, dst, cap)
 }

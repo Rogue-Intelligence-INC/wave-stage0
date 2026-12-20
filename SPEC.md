@@ -124,6 +124,15 @@ syscall.wait(pid)
 syscall.exec(path)
 syscall.exec2(path, arg)
 syscall.exec4(path, a, b, c)
+syscall.lseek(fd, off, whence)
+syscall.gc()
+syscall.setuser(uid)
+syscall.preserve(path, on)
+syscall.net(op, arg)
+syscall.audio(op)
+syscall.usb(op, arg)
+syscall.disk(op, lba)
+syscall.hw(op, a, b)
 fs.list(path)
 fs.cwd()
 fs.read(path)
@@ -151,6 +160,18 @@ gpu.sum(a, n)
 gpu.dot(a, b, n)
 gpu.last()
 gpu.used()
+gpu.probe()
+gpu.ready()
+gpu.backend()
+gpu.vendor()
+gpu.device()
+gpu.vram()
+gpu.display()
+gpu.gl()
+gl.init
+gl.clear
+gl.rect
+gl.present
 gpu.c0()
 gpu.c1()
 gpu.clast()
@@ -252,7 +273,11 @@ fate.observe
 
 `blackhole`、`MeshBrain`、`MultiNova`、`BaseForce`、`TileQuattro`。
 
-本仓库用 Wave 实现 Val OS 命令行系统。启动走 Fate 引导：读 `out/val_fate.mem`，探测平台、桥接、Tile 与 GPU，再进入内核。命令模式静默引导。GUI 与裸机 VBE 暂不作为本阶段目标。本机通过装载器注入桥接协议。Val 入口是 `val/val.wave`。
+本仓库用 Wave 实现 Val OS 命令行系统。启动走 Fate 引导：读 Fate 记忆，探测平台、桥接、Tile 与 GPU，再进入内核。命令模式静默引导。本机通过装载器注入桥接协议。裸机镜像 `out/valos.img` 由 BIOS 从 16 位进入 32 位和 64 位，设置 VBE，再把同一份 Wave Val 交给内核。
+
+Val 使用自己的卷格式 **VALVOL2**，不是 Linux 文件系统。宿主上的卷文件是 `out/val.vol`。裸机内核优先用 ATA 读写镜像后部的同一格式；没有 ATA 时改走 AHCI 或 NVMe。超级块魔数 `VALVOL02`，版本 2，128 个容器，每个 256 字节，数据放在 extent 堆里。容器记录路径、类型、权限、所有者、大小、池、介质、重要性和访问计数。文件是 Fate 容器：放置按访问密度、变动和关系调度，再经多轮优化改进。热容器把真实字节缓存在 Tile 池。删除先标记待清理，`gc` 再回收；`preserve` 保护容器；权限按所有者和 uid 检查。Fate 记忆写成 `VALEXP01` 体验文件。`cat` 对 Wave 文件、体验文件和卷只报告类型，不倾倒原始二进制。卷上的字节在打开时再装入。
+
+宿主 Val 通过 `val/vol.wave` 读写 `out/val.vol`。裸机 `run` 在内核里装入另一个 Wave 文件，子程序退出后回到原来的 shell；`compile` 运行卷上的 `/wavec.wave`。登录用户为 `val`、`root`、`guest`。内核枚举全部 PCI 功能与平台设备，按公开的 AHCI、NVMe、xHCI、e1000、virtio、VBE、PS/2 接口绑定通用驱动。未知设备保留在清单里，Fate 再按类回退并记录结果，启动继续。启动盘 VALVOL2 在 Wave 运行前由内核读写。Wave 起来之后，`val/hw.wave` 通过 `syscall.hw` 访问 PCI、MMIO、端口和物理内存；`val/net.wave`、`val/usb.wave`、`val/audio.wave`、`val/disk.wave` 用命名状态函数完成以太网、USB、提示音和附属磁盘扇区。`syscall.net`、`syscall.audio`、`syscall.usb` 在裸机上不再提供这些服务。看见 NVIDIA 设备时映射其寄存器；虚拟机里没有可提交的 CUDA 设备时，计算仍走通用后端。桥接时间戳以毫秒计，频率为 1000。Val 入口是 `val/val.wave`。当前系统是命令行，登录和 shell 走串口。GUI 桌面仍后置。
 
 ---
 
@@ -634,7 +659,7 @@ platform.emit_header
 ```
 
 绘图与 `bridge.pixel` 都写桥接帧缓冲。默认软件显示为 64×64。  
-`bare.full_init` 确认输入与时间，并在显示未发布时建立软件帧缓冲。托管环境不编程 VBE。  
+`bare.full_init` 确认输入与时间，并在显示未发布时建立软件帧缓冲。托管环境由装载器注入桥接。裸机由 stage2 编程 VBE，内核把线性帧缓冲发布到桥接。  
 `window.show` 把帧缓冲发布到桥接协议。若 `wave_os.exe` 可用，装载侧打开窗口并把鼠标、按键扫描码、关闭事件写入输入队列。没有窗口助手时，显示仍可在内存帧缓冲上就绪，`keep` 不挂起。  
 规则入口：`rules/bridge.wave`、`rules/bare_init.wave`、`rules/fate_adapt.wave`。  
 `--elf`、`--pe`、`--macho` 只留给格式导出，默认产物仍是 Wave 文件。
@@ -663,7 +688,7 @@ gpu.used()
   ⇒ 上一次运算是否真正在 GPU 上完成，是为 1，CPU 回退为 0
 ```
 
-`gpu on` 且本机 GPU 可用时，装载器把任务交给 CUDA。GPU 不可用时 CPU 算出同一结果，`gpu.used()` 为 0。  
+GPU 驱动接口由底座发布：`probe`、能力、计算提交、显示提交。程序启动时 GPU 默认打开，并立刻 `probe`。`gpu.probe()` 探测本机设备并选择后端：CUDA 可用则为 CUDA，否则为通用计算。显示后端是软件 OpenGL，裸机画到 VBE，托管画到帧缓冲。清屏、矩形和帧缓冲分配走像素填充任务。`gpu.ready()` / `gpu.backend()` / `gpu.vendor()` / `gpu.device()` / `gpu.vram()` / `gpu.display()` / `gpu.gl()` 读取这次探测。Val 的 Fate 按就绪状态、显存、显示后端和框架 GPU 使用适应统一场。设备就绪时，任务进入该后端。设备不可用时通用计算给出同一结果，`gpu.used()` 为 0。裸机 Val 只使用自己看见的 PCI 设备，不向宿主机提交 GPU 任务。无依赖的 `buf` 循环在长度至少 64 时降成同样的计算任务：填充、加减乘、求和。有依赖的循环仍走 CPU。`gpu off` 关闭设备提交，结果仍由通用计算给出。
 `unified i` 选择 work-group：`i > 0.7` 为 512，`i < 0.3` 为 64，否则 256。
 
 ---
@@ -747,6 +772,7 @@ Stage 0 必须有一条场敏感等价路径：
 | nest | `i=0.8` 时嵌套调用后，外层寄存器局部仍正确，得 `110` |
 | gpu | `gpu.rule` 基准：add `0/3/765`，sum `32640`，dot `5625216`，且 `gpu.used()` 为 `1` |
 | gbuf | `gpu.fill/add/sum/dot` 对 buf 运算正确，且 `gpu.used()` 为 `1` |
+| gpuloop | 无依赖 buf 循环得到 `0/3/765/32640`，且 `gpu.used()` 为 `1` |
 | tile | `tile.alloc` 写入后读回 `65`，四池，释放后用量回到 `0` |
 | tileheap | 动态字符串与数组分配后 `tile.used()` 大于 `0` |
 | use | `use tests/lang_use_lib` 后 `add1(41)` 得 `42` |
@@ -785,6 +811,6 @@ Stage 0 必须有一条场敏感等价路径：
 | intmindiv | `INT64_MIN / -1` 以退出码 `1` 干净退出（不触发 SIGFPE） |
 | elfdyn | `--dynamic --elf` 产物不经 `./wave` 装载器独立运行并正确打印数组与对象 |
 
-动态版本跑上表全部门禁。静态版本跑整数门禁：hello、assign、prec、when、loop、fn、fact、peek、buf、outnum、file、logic、emit、putch、nest、gpu、gbuf、tile、pipe、draw、os、shadow、intmin、topret、divzero、intmindiv、field、fate、det、wave。静态版本编译 `dtype.wave` 必须失败。同一 `hello.wave` 的静态产物与动态产物字节必须不同。`db` 与 `gui` 需要动态值，静态版本拒绝。
+动态版本跑上表全部门禁。静态版本跑整数门禁：hello、assign、prec、when、loop、fn、fact、peek、buf、outnum、file、logic、emit、putch、nest、gpu、gbuf、gpuloop、tile、pipe、draw、gl、os、shadow、intmin、topret、divzero、intmindiv、field、fate、det、wave。静态版本编译 `dtype.wave` 必须失败。同一 `hello.wave` 的静态产物与动态产物字节必须不同。`db` 与 `gui` 需要动态值，静态版本拒绝。
 
 运行结果以程序 stdout 与退出码（正常门禁 `rc == 0`，除零/溢出保护门禁 `rc == 1`）为准。

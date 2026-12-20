@@ -1,0 +1,483 @@
+# Val storage. Files are Fate containers: data stays on the volume,
+# Fate keeps importance, access pattern, pool, and medium.
+# Pool and medium follow the live Fate field. File size is not the scheduler.
+
+use val/vol
+
+buf store_tab 24576
+buf store_exp 24672
+buf store_bytes 2048
+buf store_path 96
+buf store_mempath 96
+
+fn store_path_mem {
+    s = "out/val_store.mem"
+    n = len(s)
+    i = 0
+    loop {
+        when i >= n { break }
+        store_mempath[i] = s[i]
+        i = i + 1
+    }
+    store_mempath[n] = 0
+}
+buf store_io 4096
+store_ready = 0
+store_n = 0
+store_rounds = 0
+store_moves = 0
+store_last_pool = 2
+store_last_medium = 0
+store_slot = 192
+
+fn store_clamp v {
+    when v < 0 { -> 0 }
+    when v > 1000 { -> 1000 }
+    -> v
+}
+
+fn store_hash addr {
+    h = 5381
+    i = 0
+    loop {
+        c = peek(addr + i)
+        when c == 0 { -> h }
+        h = h * 33 + c
+        i = i + 1
+        when i > 94 { -> h }
+    }
+    -> h
+}
+
+fn store_copy src dst {
+    i = 0
+    loop {
+        when i > 94 {
+            poke(dst + 95, 0)
+            -> 95
+        }
+        c = src[i]
+        poke(dst + i, c)
+        when c == 0 { -> i }
+        i = i + 1
+    }
+    -> i
+}
+
+fn store_slot_addr i {
+    -> store_tab + i * store_slot
+}
+
+fn store_parent_hash addr {
+    last = 0
+    i = 0
+    loop {
+        c = peek(addr + i)
+        when c == 0 { break }
+        when c == 47 { last = i }
+        i = i + 1
+        when i > 94 { break }
+    }
+    when last == 0 { -> store_hash(addr) }
+    h = 5381
+    i = 0
+    loop {
+        when i >= last { -> h }
+        h = h * 33 + peek(addr + i)
+        i = i + 1
+    }
+    -> h
+}
+
+fn store_find hash {
+    i = 0
+    loop {
+        when i >= 128 { -> 0 - 1 }
+        a = store_slot_addr(i)
+        when peek64(a) == 1 {
+            when peek64(a + 8) == hash { -> i }
+        }
+        i = i + 1
+    }
+    -> 0 - 1
+}
+
+fn store_find_path path {
+    store_copy(path, store_path)
+    -> store_find(store_hash(store_path))
+}
+
+fn store_put_path slot addr {
+    i = 0
+    loop {
+        when i > 94 {
+            poke(slot + 96 + 95, 0)
+            -> 95
+        }
+        c = peek(addr + i)
+        poke(slot + 96 + i, c)
+        when c == 0 { -> i }
+        i = i + 1
+    }
+    -> i
+}
+
+fn store_alloc hash {
+    i = store_find(hash)
+    when i >= 0 { -> i }
+    i = 0
+    loop {
+        when i >= 128 { -> 0 - 1 }
+        a = store_slot_addr(i)
+        when peek64(a) == 0 {
+            poke64(a, 1)
+            poke64(a + 8, hash)
+            poke64(a + 16, 0)
+            poke64(a + 24, 0)
+            poke64(a + 32, 2)
+            poke64(a + 40, 0)
+            poke64(a + 48, 0)
+            poke64(a + 56, 0)
+            poke64(a + 64, 0)
+            poke64(a + 72, 0)
+            poke64(a + 80, 1)
+            poke64(a + 88, 0)
+            poke(a + 96, 0)
+            store_n = store_n + 1
+            -> i
+        }
+        i = i + 1
+    }
+    -> 0 - 1
+}
+
+fn store_related hash {
+    n = 0
+    i = 0
+    loop {
+        when i >= 128 { -> n }
+        a = store_slot_addr(i)
+        when peek64(a) == 1 {
+            when peek64(a + 88) == hash { n = n + 1 }
+        }
+        i = i + 1
+    }
+    -> n
+}
+
+fn store_field_from slot {
+    hits = peek64(slot + 16)
+    writes = peek64(slot + 24)
+    related = store_related(peek64(slot + 88))
+    i = store_clamp(220 + hits * 35 + fate.i() / 4)
+    e = store_clamp(180 + writes * 45 + fate.e() / 5)
+    r = store_clamp(200 + related * 25 + hits * 10 + fate.r() / 4)
+    fate.field(i, e, r)
+}
+
+fn store_pool_from_fate {
+    when fate.i() > 800 { -> 0 }
+    when fate.r() > 800 { -> 1 }
+    when fate.e() > 500 { -> 3 }
+    -> 2
+}
+
+fn store_importance slot {
+    hits = peek64(slot + 16)
+    writes = peek64(slot + 24)
+    related = store_related(peek64(slot + 88))
+    v = hits * 40 + related * 20 + fate.i() / 5
+    v = v - writes * 5
+    -> store_clamp(v)
+}
+
+fn store_medium_from slot {
+    importance = peek64(slot + 64)
+    hits = peek64(slot + 16)
+    writes = peek64(slot + 24)
+    when fate.i() > 800 { -> 1 }
+    when importance > 700 { -> 1 }
+    when hits > 8 { -> 1 }
+    when fate.e() > 500 { -> 2 }
+    when writes > hits { -> 2 }
+    -> 0
+}
+
+fn store_score slot pool {
+    hits = peek64(slot + 16)
+    writes = peek64(slot + 24)
+    s = hits * 12 + store_related(peek64(slot + 88)) * 8
+    s = s + peek64(slot + 64) / 10
+    s = s - writes * 3
+    s = s - tile.ratio() / 20
+    when pool == peek64(slot + 32) { s = s + 15 }
+    when pool == store_pool_from_fate() { s = s + 40 }
+    -> s
+}
+
+fn store_drop_cache slot {
+    cache = peek64(slot + 40)
+    csz = peek64(slot + 48)
+    when cache != 0 {
+        when csz > 0 { tile.free(cache, csz) }
+    }
+    poke64(slot + 40, 0)
+    poke64(slot + 48, 0)
+}
+
+fn store_read_bytes path dst cap {
+    when platform.probe() == 3 {
+        fd = syscall.open(path, 0, 0)
+        when fd < 0 { -> 0 }
+        n = syscall.read(fd, dst, cap)
+        syscall.close(fd)
+        -> n
+    }
+    -> vol_get(path, dst, cap)
+}
+
+fn store_keep_cache slot {
+    when peek64(slot + 40) == 0 {
+        n = store_read_bytes(slot + 96, store_bytes, 2048)
+        when n <= 0 { n = 64 }
+        cache = tile.alloc(n)
+        when cache != 0 {
+            i = 0
+            loop {
+                when i >= n { break }
+                poke(cache + i, peek(store_bytes + i))
+                i = i + 1
+            }
+            poke64(slot + 40, cache)
+            poke64(slot + 48, n)
+        }
+    }
+}
+
+fn store_place slot {
+    store_field_from(slot)
+    poke64(slot + 64, store_importance(slot))
+    pool = store_pool_from_fate()
+    medium = store_medium_from(slot)
+    old = peek64(slot + 32)
+    oldm = peek64(slot + 72)
+    score = store_score(slot, pool)
+    when pool != old {
+        store_drop_cache(slot)
+        store_moves = store_moves + 1
+    }
+    when medium != oldm {
+        when medium == 0 { store_drop_cache(slot) }
+        store_moves = store_moves + 1
+    }
+    poke64(slot + 32, pool)
+    poke64(slot + 72, medium)
+    poke64(slot + 56, score)
+    store_last_pool = pool
+    store_last_medium = medium
+    when medium != 0 { store_keep_cache(slot) }
+    when medium == 0 { store_drop_cache(slot) }
+    -> pool
+}
+
+fn store_save {
+    poke64(store_io, 0x56414C53544F5232)
+    poke64(store_io + 8, store_n)
+    poke64(store_io + 16, store_rounds)
+    poke64(store_io + 24, store_moves)
+    poke(store_exp, 86)
+    poke(store_exp + 1, 65)
+    poke(store_exp + 2, 76)
+    poke(store_exp + 3, 69)
+    poke(store_exp + 4, 88)
+    poke(store_exp + 5, 80)
+    poke(store_exp + 6, 48)
+    poke(store_exp + 7, 49)
+    poke64(store_exp + 8, 2)
+    poke64(store_exp + 16, peek32(12288))
+    poke64(store_exp + 24, fate.i())
+    poke64(store_exp + 32, fate.e())
+    poke64(store_exp + 40, fate.r())
+    poke64(store_exp + 48, fate.quality())
+    poke64(store_exp + 56, 24608)
+    i = 0
+    loop {
+        when i >= 32 { break }
+        poke(store_exp + 64 + i, peek(store_io + i))
+        i = i + 1
+    }
+    i = 0
+    loop {
+        when i >= 24576 { break }
+        poke(store_exp + 96 + i, peek(store_tab + i))
+        i = i + 1
+    }
+    when platform.probe() == 3 {
+        store_path_mem()
+        fd = syscall.open(store_mempath, 577, 420)
+        when fd < 0 { -> 1 }
+        syscall.write(fd, store_exp, 24672)
+        syscall.close(fd)
+        -> 0
+    }
+    store_path_mem()
+    -> vol_put(store_mempath, store_exp, 24672)
+}
+
+fn store_zero {
+    i = 0
+    loop {
+        when i >= 24576 { break }
+        poke(store_tab + i, 0)
+        i = i + 1
+    }
+    store_n = 0
+}
+
+fn store_recount {
+    n = 0
+    i = 0
+    loop {
+        when i >= 128 { -> n }
+        when peek64(store_slot_addr(i)) == 1 { n = n + 1 }
+        i = i + 1
+    }
+    -> n
+}
+
+fn store_load {
+    store_zero()
+    when platform.probe() == 3 {
+        store_path_mem()
+        fd = syscall.open(store_mempath, 0, 0)
+        when fd < 0 { -> 0 }
+        n = syscall.read(fd, store_exp, 24672)
+        syscall.close(fd)
+    } otherwise {
+        store_path_mem()
+        n = vol_get(store_mempath, store_exp, 24672)
+    }
+    when n < 32 { -> 0 }
+    off = 0
+    when peek(store_exp) == 86 {
+        when peek(store_exp + 3) == 69 { off = 64 }
+    }
+    when n < off + 32 { -> 0 }
+    i = 0
+    loop {
+        when i >= 32 { break }
+        poke(store_io + i, peek(store_exp + off + i))
+        i = i + 1
+    }
+    when peek64(store_io) != 0x56414C53544F5232 { -> 0 }
+    store_n = peek64(store_io + 8)
+    store_rounds = peek64(store_io + 16)
+    store_moves = peek64(store_io + 24)
+    when n < off + 24608 { -> 0 }
+    i = 0
+    loop {
+        when i >= 24576 { break }
+        poke(store_tab + i, peek(store_exp + off + 32 + i))
+        i = i + 1
+    }
+    store_n = store_recount()
+    -> 1
+}
+
+fn val_store_optimize {
+    rounds = 0
+    improved = 1
+    loop {
+        when rounds >= 4 { break }
+        when improved == 0 { break }
+        improved = 0
+        fate.observe()
+        i = 0
+        loop {
+            when i >= 128 { break }
+            slot = store_slot_addr(i)
+            when peek64(slot) == 1 {
+                before = peek64(slot + 56)
+                old = peek64(slot + 32)
+                oldm = peek64(slot + 72)
+                store_place(slot)
+                when peek64(slot + 32) != old { improved = 1 }
+                when peek64(slot + 72) != oldm { improved = 1 }
+                when peek64(slot + 56) > before { improved = 1 }
+            }
+            i = i + 1
+        }
+        when tile.ratio() > 700 { tile.compact() }
+        rounds = rounds + 1
+        store_rounds = store_rounds + 1
+    }
+    store_save()
+    -> store_rounds
+}
+
+fn val_store_boot {
+    store_ready = 1
+    store_load()
+    val_store_optimize()
+    -> store_n
+}
+
+fn store_touch path kind {
+    when store_ready == 0 { val_store_boot() }
+    store_copy(path, store_path)
+    hash = store_hash(store_path)
+    when kind == 4 {
+        i = store_find(hash)
+        when i >= 0 {
+            slot = store_slot_addr(i)
+            store_drop_cache(slot)
+            poke64(slot, 0)
+            when store_n > 0 { store_n = store_n - 1 }
+        }
+        store_save()
+        -> 0
+    }
+    i = store_alloc(hash)
+    when i < 0 { -> 1 }
+    slot = store_slot_addr(i)
+    store_put_path(slot, store_path)
+    poke64(slot + 88, store_parent_hash(store_path))
+    when kind == 1 { poke64(slot + 16, peek64(slot + 16) + 1) }
+    when kind == 2 { poke64(slot + 24, peek64(slot + 24) + 1) }
+    when kind == 3 {
+        poke64(slot + 16, peek64(slot + 16) + 1)
+        poke64(slot + 24, peek64(slot + 24) + 1)
+    }
+    store_place(slot)
+    -> peek64(slot + 32)
+}
+
+fn store_pool_of path {
+    i = store_find_path(path)
+    when i < 0 { -> 0 - 1 }
+    -> peek64(store_slot_addr(i) + 32)
+}
+
+fn store_medium_of path {
+    i = store_find_path(path)
+    when i < 0 { -> 0 }
+    -> peek64(store_slot_addr(i) + 72)
+}
+
+fn store_importance_of path {
+    i = store_find_path(path)
+    when i < 0 { -> 0 }
+    -> peek64(store_slot_addr(i) + 64)
+}
+
+fn val_store_status {
+    out store_n
+    out store_rounds
+    out store_moves
+    out store_last_pool
+    out store_last_medium
+    out fate.i()
+    out fate.e()
+    out fate.r()
+    out tile.pools()
+}

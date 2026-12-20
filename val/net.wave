@@ -1,0 +1,546 @@
+# e1000, Ethernet, ARP, IPv4, ICMP, DHCP. Written in Wave.
+
+use val/hw
+
+buf net_frame 0x0800
+buf net_pkt 0x0800
+buf net_pay 512
+buf net_mac 8
+buf net_gwmac 8
+buf net_bcast 8
+buf net_st 64
+
+fn net_nic { -> peek64(net_st) }
+fn net_set_nic v { poke64(net_st, v) }
+fn net_ip { -> peek32(net_st + 8) }
+fn net_set_ip v { poke32(net_st + 8, v) }
+fn net_gw { -> peek32(net_st + 12) }
+fn net_set_gw v { poke32(net_st + 12, v) }
+fn net_mask { -> peek32(net_st + 16) }
+fn net_set_mask v { poke32(net_st + 16, v) }
+fn net_rx { -> peek32(net_st + 20) }
+fn net_set_rx v { poke32(net_st + 20, v) }
+fn net_tx { -> peek32(net_st + 24) }
+fn net_set_tx v { poke32(net_st + 24, v) }
+fn net_gw_ok { -> peek32(net_st + 28) }
+fn net_set_gw_ok v { poke32(net_st + 28, v) }
+fn net_ipid { -> peek32(net_st + 32) }
+fn net_set_ipid v { poke32(net_st + 32, v) }
+fn net_ok { -> peek32(net_st + 36) }
+fn net_set_ok v { poke32(net_st + 36, v) }
+
+net_set_nic(0)
+net_set_ip(0)
+net_set_gw(0)
+net_set_mask(0)
+net_set_rx(0)
+net_set_tx(0)
+net_set_gw_ok(0)
+net_set_ipid(1)
+net_set_ok(0)
+
+fn net_put16 b off v {
+    b[off] = v - (v / 256) * 256
+    b[off + 1] = v / 256
+}
+
+fn net_put16be b off v {
+    b[off] = v / 256
+    b[off + 1] = v - (v / 256) * 256
+}
+
+fn net_get16be b off {
+    -> b[off] * 256 + b[off + 1]
+}
+
+fn net_ip4 b off {
+    -> b[off] * 16777216 + b[off + 1] * 65536 + b[off + 2] * 256 + b[off + 3]
+}
+
+fn net_putip b off ip {
+    b[off] = ip / 16777216
+    b[off + 1] = (ip / 65536) - (ip / 16777216) * 256
+    b[off + 2] = (ip / 256) - (ip / 65536) * 256
+    b[off + 3] = ip - (ip / 256) * 256
+}
+
+fn net_csum b n {
+    s = 0
+    i = 0
+    loop {
+        when i + 1 >= n { break }
+        s = s + b[i] * 256 + b[i + 1]
+        i = i + 2
+    }
+    when i < n { s = s + b[i] * 256 }
+    loop {
+        when s < 65536 { break }
+        s = s - (s / 65536) * 65536 + s / 65536
+    }
+    -> 65535 - s
+}
+
+fn net_zero b n {
+    i = 0
+    loop {
+        when i >= n { break }
+        b[i] = 0
+        i = i + 1
+    }
+}
+
+fn net_copy dst src n {
+    i = 0
+    loop {
+        when i >= n { break }
+        dst[i] = src[i]
+        i = i + 1
+    }
+}
+
+fn net_find {
+    bus = 0
+    loop {
+        when bus >= 8 { -> 0 - 1 }
+        slot = 0
+        loop {
+            when slot >= 32 { break }
+            id = hw_pci_read(bus, slot, 0, 0)
+            when hw_and(id, 65535) != 65535 {
+                cls = hw_pci_read(bus, slot, 0, 8)
+                when hw_shr(cls, 24) == 2 {
+                    when hw_and(id, 65535) == 0x8086 {
+                        hw_pci_enable(bus, slot, 0)
+                        net_set_nic(hw_bar(bus, slot, 0, 16))
+                        when net_nic() != 0 { -> 0 }
+                    }
+                }
+            }
+            slot = slot + 1
+        }
+        bus = bus + 1
+    }
+    -> 0 - 1
+}
+
+fn net_send len {
+    desc = 0x1221000 + net_tx() * 16
+    txb = 0x1224000 + net_tx() * 0x0800
+    hw_to(txb, net_frame, len)
+    hw_zero(desc, 16)
+    hw_w64(desc, txb)
+    hw_w32(desc + 8, len)
+    hw_w8(desc + 11, 11)
+    net_set_tx(net_tx() + 1)
+    when net_tx() >= 8 { net_set_tx(0) }
+    hw_w32(net_nic() + 0x3818, net_tx())
+    start = bridge.ticks()
+    loop {
+        when hw_bit(hw_r8(desc + 12), 0) == 1 { -> 0 }
+        when bridge.ticks() >= start + 200 { -> 0 - 1 }
+    }
+    -> 0 - 1
+}
+
+fn net_recv {
+    desc = 0x1220000 + net_rx() * 16
+    when hw_bit(hw_r8(desc + 12), 0) == 0 { -> 0 }
+    n = hw_r8(desc + 8) + hw_r8(desc + 9) * 256
+    when n > 1514 { n = 1514 }
+    hw_from(0x1222000 + net_rx() * 0x0800, net_frame, n)
+    hw_w8(desc + 12, 0)
+    hw_w32(net_nic() + 0x2818, net_rx())
+    net_set_rx(net_rx() + 1)
+    when net_rx() >= 8 { net_set_rx(0) }
+    -> n
+}
+
+fn net_eth dst type n {
+    i = 0
+    loop {
+        when i >= 6 { break }
+        net_frame[i] = dst[i]
+        net_frame[6 + i] = net_mac[i]
+        i = i + 1
+    }
+    net_frame[12] = type / 256
+    net_frame[13] = type - (type / 256) * 256
+    i = 0
+    loop {
+        when i >= n { break }
+        net_frame[14 + i] = net_pay[i]
+        i = i + 1
+    }
+    -> net_send(14 + n)
+}
+
+fn net_arp_learn n {
+    when n < 28 { -> 0 }
+    op = net_get16be(net_pay, 6)
+    sip = net_ip4(net_pay, 14)
+    tip = net_ip4(net_pay, 24)
+    when sip == net_gw() {
+        i = 0
+        loop {
+            when i >= 6 { break }
+            net_gwmac[i] = net_pay[8 + i]
+            i = i + 1
+        }
+        net_set_gw_ok(1)
+    }
+    when op == 1 {
+        when tip == net_ip() {
+            when net_ip() != 0 {
+                net_zero(net_pay, 28)
+                net_pay[1] = 1
+                net_pay[2] = 8
+                net_pay[4] = 6
+                net_pay[5] = 4
+                net_pay[7] = 2
+                i = 0
+                loop {
+                    when i >= 6 { break }
+                    net_pay[8 + i] = net_mac[i]
+                    i = i + 1
+                }
+                net_putip(net_pay, 14, net_ip())
+                i = 0
+                loop {
+                    when i >= 6 { break }
+                    net_pay[18 + i] = net_frame[6 + i]
+                    i = i + 1
+                }
+                net_putip(net_pay, 24, sip)
+                net_eth(net_frame + 6, 0x0806, 28)
+            }
+        }
+    }
+    -> 0
+}
+
+fn net_arp_req ip {
+    net_zero(net_pay, 28)
+    net_pay[1] = 1
+    net_pay[2] = 8
+    net_pay[4] = 6
+    net_pay[5] = 4
+    net_pay[7] = 1
+    i = 0
+    loop {
+        when i >= 6 { break }
+        net_pay[8 + i] = net_mac[i]
+        net_bcast[i] = 255
+        i = i + 1
+    }
+    net_putip(net_pay, 14, net_ip())
+    net_putip(net_pay, 24, ip)
+    -> net_eth(net_bcast, 0x0806, 28)
+}
+
+fn net_ip_send dst proto n {
+    when net_gw_ok() == 0 { -> 0 - 1 }
+    net_zero(net_pkt, 20)
+    net_pkt[0] = 69
+    net_put16be(net_pkt, 2, 20 + n)
+    net_put16be(net_pkt, 4, net_ipid())
+    net_set_ipid(net_ipid() + 1)
+    net_pkt[8] = 64
+    net_pkt[9] = proto
+    net_putip(net_pkt, 12, net_ip())
+    net_putip(net_pkt, 16, dst)
+    sum = net_csum(net_pkt, 20)
+    net_put16be(net_pkt, 10, sum)
+    i = 0
+    loop {
+        when i >= n { break }
+        net_pkt[20 + i] = net_pay[i]
+        i = i + 1
+    }
+    i = 0
+    loop {
+        when i >= 20 + n { break }
+        net_pay[i] = net_pkt[i]
+        i = i + 1
+    }
+    -> net_eth(net_gwmac, 0x0800, 20 + n)
+}
+
+fn net_poll {
+    n = net_recv()
+    when n < 14 { -> 0 }
+    when net_frame[12] == 8 {
+        when net_frame[13] == 6 {
+            i = 0
+            loop {
+                when i >= n - 14 { break }
+                net_pay[i] = net_frame[14 + i]
+                i = i + 1
+            }
+            net_arp_learn(n - 14)
+        }
+    }
+    -> n
+}
+
+fn net_dhcp_send n {
+    net_zero(net_pkt, 28)
+    net_pkt[0] = 69
+    net_put16be(net_pkt, 2, 20 + 8 + n)
+    net_pkt[8] = 64
+    net_pkt[9] = 17
+    net_pkt[16] = 255
+    net_pkt[17] = 255
+    net_pkt[18] = 255
+    net_pkt[19] = 255
+    sum = net_csum(net_pkt, 20)
+    net_put16be(net_pkt, 10, sum)
+    net_pkt[21] = 68
+    net_pkt[23] = 67
+    net_put16be(net_pkt, 24, 8 + n)
+    i = 0
+    loop {
+        when i >= n { break }
+        net_pkt[28 + i] = net_pay[i]
+        i = i + 1
+    }
+    i = 0
+    loop {
+        when i >= 6 { break }
+        net_bcast[i] = 255
+        i = i + 1
+    }
+    i = 0
+    loop {
+        when i >= 28 + n { break }
+        net_pay[i] = net_pkt[i]
+        i = i + 1
+    }
+    -> net_eth(net_bcast, 0x0800, 28 + n)
+}
+
+fn net_dhcp {
+    net_zero(net_pay, 300)
+    net_pay[0] = 1
+    net_pay[1] = 1
+    net_pay[2] = 6
+    net_pay[4] = 18
+    net_pay[5] = 52
+    net_pay[6] = 86
+    net_pay[7] = 120
+    i = 0
+    loop {
+        when i >= 6 { break }
+        net_pay[28 + i] = net_mac[i]
+        i = i + 1
+    }
+    net_pay[236] = 99
+    net_pay[237] = 130
+    net_pay[238] = 83
+    net_pay[239] = 99
+    net_pay[240] = 53
+    net_pay[241] = 1
+    net_pay[242] = 1
+    net_pay[243] = 55
+    net_pay[244] = 2
+    net_pay[245] = 1
+    net_pay[246] = 3
+    net_pay[247] = 255
+    net_dhcp_send(248)
+    start = bridge.ticks()
+    loop {
+        when bridge.ticks() >= start + 2000 { break }
+        n = net_recv()
+        when n >= 14 {
+            when net_frame[12] == 8 {
+                when net_frame[13] == 6 {
+                    i = 0
+                    loop {
+                        when i >= n - 14 { break }
+                        net_pay[i] = net_frame[14 + i]
+                        i = i + 1
+                    }
+                    net_arp_learn(n - 14)
+                }
+                when net_frame[13] == 0 {
+                    when n > 282 {
+                        when net_frame[23] == 17 {
+                            when net_frame[36] == 0 {
+                                when net_frame[37] == 68 {
+                                    net_set_ip(net_ip4(net_frame, 58))
+                                    net_set_gw(0x0A000202)
+                                    net_set_mask(0xFFFFFF00)
+                                    i = 282
+                                    loop {
+                                        when i >= 300 { break }
+                                        when net_frame[i] == 255 { break }
+                                        op = net_frame[i]
+                                        when op == 0 {
+                                            i = i + 1
+                                        } otherwise {
+                                            ln = net_frame[i + 1]
+                                            when op == 3 {
+                                                when ln >= 4 { net_set_gw(net_ip4(net_frame, i + 2)) }
+                                            }
+                                            i = i + 2 + ln
+                                        }
+                                    }
+                                    net_zero(net_pay, 300)
+                                    net_pay[0] = 1
+                                    net_pay[1] = 1
+                                    net_pay[2] = 6
+                                    net_pay[4] = 18
+                                    net_pay[5] = 52
+                                    net_pay[6] = 86
+                                    net_pay[7] = 120
+                                    i = 0
+                                    loop {
+                                        when i >= 6 { break }
+                                        net_pay[28 + i] = net_mac[i]
+                                        i = i + 1
+                                    }
+                                    net_putip(net_pay, 12, net_ip())
+                                    net_pay[236] = 99
+                                    net_pay[237] = 130
+                                    net_pay[238] = 83
+                                    net_pay[239] = 99
+                                    net_pay[240] = 53
+                                    net_pay[241] = 1
+                                    net_pay[242] = 3
+                                    net_pay[243] = 50
+                                    net_pay[244] = 4
+                                    net_putip(net_pay, 245, net_ip())
+                                    net_pay[249] = 255
+                                    net_dhcp_send(250)
+                                    -> 0
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    net_set_ip(0x0A00020F)
+    net_set_gw(0x0A000202)
+    net_set_mask(0xFFFFFF00)
+    -> 0
+}
+
+fn val_net_init {
+    when hw_bare() == 0 { -> 0 - 1 }
+    net_set_ok(0)
+    net_set_ip(0)
+    net_set_gw(0)
+    net_set_gw_ok(0)
+    when net_find() != 0 { -> 0 - 1 }
+    hw_w32(net_nic(), hw_or(hw_r32(net_nic()), 0x04000000))
+    hw_wait_ms(net_nic(), 0x04000000, 0, 200)
+    hw_w32(net_nic(), hw_or(hw_r32(net_nic()), 96))
+    hw_w32(net_nic() + 208, 0)
+    ral = hw_r32(net_nic() + 0x5400)
+    rah = hw_r32(net_nic() + 0x5404)
+    net_mac[0] = ral - (ral / 256) * 256
+    net_mac[1] = (ral / 256) - (ral / 65536) * 256
+    net_mac[2] = (ral / 65536) - (ral / 16777216) * 256
+    net_mac[3] = ral / 16777216
+    net_mac[4] = rah - (rah / 256) * 256
+    net_mac[5] = (rah / 256) - (rah / 65536) * 256
+    hw_w32(net_nic() + 0x5400, ral)
+    hw_w32(net_nic() + 0x5404, hw_or(hw_and(rah, 65535), 0x80000000))
+    hw_zero(0x1220000, 128)
+    hw_zero(0x1221000, 128)
+    i = 0
+    loop {
+        when i >= 8 { break }
+        hw_w64(0x1220000 + i * 16, 0x1222000 + i * 0x0800)
+        i = i + 1
+    }
+    hw_w32(net_nic() + 0x2800, 0x1220000)
+    hw_w32(net_nic() + 0x2804, 0)
+    hw_w32(net_nic() + 0x2808, 128)
+    hw_w32(net_nic() + 0x2810, 0)
+    hw_w32(net_nic() + 0x2818, 7)
+    hw_w32(net_nic() + 256, 0x0400801E)
+    hw_w32(net_nic() + 0x3800, 0x1221000)
+    hw_w32(net_nic() + 0x3804, 0)
+    hw_w32(net_nic() + 0x3808, 128)
+    hw_w32(net_nic() + 0x3810, 0)
+    hw_w32(net_nic() + 0x3818, 0)
+    hw_w32(net_nic() + 1024, 0x0004010A)
+    net_set_rx(0)
+    net_set_tx(0)
+    hw_delay(1100)
+    net_dhcp()
+    net_arp_req(net_gw())
+    start = bridge.ticks()
+    loop {
+        when net_gw_ok() == 1 { break }
+        when bridge.ticks() >= start + 1000 { break }
+        net_poll()
+    }
+    when net_ip() == 0 { -> 0 - 1 }
+    net_set_ok(1)
+    -> 0
+}
+
+fn val_net_ip {
+    -> net_ip()
+}
+
+fn val_net_gw {
+    -> net_gw()
+}
+
+fn val_net_ping ip {
+    when hw_bare() == 0 { -> 0 - 1 }
+    when net_ok() == 0 {
+        when val_net_init() != 0 { -> 0 - 1 }
+    }
+    when ip == 0 { ip = net_gw() }
+    when net_gw_ok() == 0 {
+        net_arp_req(net_gw())
+        start = bridge.ticks()
+        loop {
+            when net_gw_ok() == 1 { break }
+            when bridge.ticks() >= start + 1000 { break }
+            net_poll()
+        }
+    }
+    net_zero(net_pay, 16)
+    net_pay[0] = 8
+    net_pay[4] = 86
+    net_pay[5] = 65
+    net_pay[7] = 1
+    sum = net_csum(net_pay, 16)
+    net_put16be(net_pay, 2, sum)
+    net_ip_send(ip, 1, 16)
+    start = bridge.ticks()
+    loop {
+        when bridge.ticks() >= start + 1000 { -> 0 - 1 }
+        n = net_recv()
+        when n >= 42 {
+            when net_frame[12] == 8 {
+                when net_frame[13] == 6 {
+                    i = 0
+                    loop {
+                        when i >= n - 14 { break }
+                        net_pay[i] = net_frame[14 + i]
+                        i = i + 1
+                    }
+                    net_arp_learn(n - 14)
+                }
+                when net_frame[13] == 0 {
+                    ihl = hw_and(net_frame[14], 15) * 4
+                    when net_frame[23] == 1 {
+                        when net_frame[14 + ihl] == 0 {
+                            when net_ip4(net_frame, 26) == ip {
+                                when net_get16be(net_frame, 14 + ihl + 4) == 0x5641 { -> 0 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    -> 0 - 1
+}

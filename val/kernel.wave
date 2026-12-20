@@ -1,5 +1,7 @@
 # Val kernel. Fate decides mode, memory, and adaptation.
 
+use val/store
+
 val_mode = 2
 val_batch = 1
 
@@ -18,6 +20,7 @@ fn val_adapt {
     when val_gpu_ok {
         when fate.i() < 700 { fate.field(700, fate.e(), fate.r()) }
     }
+    val_store_optimize()
     val_mem_save()
 }
 

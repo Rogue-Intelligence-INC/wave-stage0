@@ -1,0 +1,560 @@
+# xHCI enumerate, HID, and USB mass storage. Written in Wave.
+
+use val/hw
+
+buf usb_cfg 256
+buf usb_ctxb 64
+buf usb_sec 512
+buf usb_ev 16
+buf usb_class 8
+buf usb_slot 8
+buf usb_ep0i 64
+buf usb_ep0c 64
+buf usb_st 160
+
+fn usb_xhci { -> peek64(usb_st) }
+fn usb_set_xhci v { poke64(usb_st, v) }
+fn usb_op { -> peek64(usb_st + 8) }
+fn usb_set_op v { poke64(usb_st + 8, v) }
+fn usb_rt { -> peek64(usb_st + 16) }
+fn usb_set_rt v { poke64(usb_st + 16, v) }
+fn usb_db { -> peek64(usb_st + 24) }
+fn usb_set_db v { poke64(usb_st + 24, v) }
+fn usb_ports { -> peek32(usb_st + 32) }
+fn usb_set_ports v { poke32(usb_st + 32, v) }
+fn usb_slots { -> peek32(usb_st + 36) }
+fn usb_set_slots v { poke32(usb_st + 36, v) }
+fn usb_ctxsz { -> peek32(usb_st + 40) }
+fn usb_set_ctxsz v { poke32(usb_st + 40, v) }
+fn usb_cmd_cycle { -> peek32(usb_st + 44) }
+fn usb_set_cmd_cycle v { poke32(usb_st + 44, v) }
+fn usb_evt_cycle { -> peek32(usb_st + 48) }
+fn usb_set_evt_cycle v { poke32(usb_st + 48, v) }
+fn usb_cmd_i { -> peek32(usb_st + 52) }
+fn usb_set_cmd_i v { poke32(usb_st + 52, v) }
+fn usb_evt_i { -> peek32(usb_st + 56) }
+fn usb_set_evt_i v { poke32(usb_st + 56, v) }
+fn usb_ndev { -> peek32(usb_st + 60) }
+fn usb_set_ndev v { poke32(usb_st + 60, v) }
+fn usb_kbd_slot { -> peek32(usb_st + 64) }
+fn usb_set_kbd_slot v { poke32(usb_st + 64, v) }
+fn usb_kbd_dci { -> peek32(usb_st + 68) }
+fn usb_set_kbd_dci v { poke32(usb_st + 68, v) }
+fn usb_mouse_slot { -> peek32(usb_st + 72) }
+fn usb_set_mouse_slot v { poke32(usb_st + 72, v) }
+fn usb_mouse_dci { -> peek32(usb_st + 76) }
+fn usb_set_mouse_dci v { poke32(usb_st + 76, v) }
+fn usb_msc_slot { -> peek32(usb_st + 80) }
+fn usb_set_msc_slot v { poke32(usb_st + 80, v) }
+fn usb_msc_in { -> peek32(usb_st + 84) }
+fn usb_set_msc_in v { poke32(usb_st + 84, v) }
+fn usb_msc_out { -> peek32(usb_st + 88) }
+fn usb_set_msc_out v { poke32(usb_st + 88, v) }
+fn usb_kbd_cycle { -> peek32(usb_st + 92) }
+fn usb_set_kbd_cycle v { poke32(usb_st + 92, v) }
+fn usb_mouse_cycle { -> peek32(usb_st + 96) }
+fn usb_set_mouse_cycle v { poke32(usb_st + 96, v) }
+fn usb_msc_in_cycle { -> peek32(usb_st + 100) }
+fn usb_set_msc_in_cycle v { poke32(usb_st + 100, v) }
+fn usb_msc_out_cycle { -> peek32(usb_st + 104) }
+fn usb_set_msc_out_cycle v { poke32(usb_st + 104, v) }
+fn usb_kbd_i { -> peek32(usb_st + 108) }
+fn usb_set_kbd_i v { poke32(usb_st + 108, v) }
+fn usb_mouse_i { -> peek32(usb_st + 112) }
+fn usb_set_mouse_i v { poke32(usb_st + 112, v) }
+fn usb_msc_in_i { -> peek32(usb_st + 116) }
+fn usb_set_msc_in_i v { poke32(usb_st + 116, v) }
+fn usb_msc_out_i { -> peek32(usb_st + 120) }
+fn usb_set_msc_out_i v { poke32(usb_st + 120, v) }
+fn usb_msc_ok { -> peek32(usb_st + 124) }
+fn usb_set_msc_ok v { poke32(usb_st + 124, v) }
+fn usb_tag { -> peek32(usb_st + 128) }
+fn usb_set_tag v { poke32(usb_st + 128, v) }
+fn usb_ready { -> peek32(usb_st + 132) }
+fn usb_set_ready v { poke32(usb_st + 132, v) }
+fn usb_q_idx { -> peek32(usb_st + 136) }
+fn usb_set_q_idx v { poke32(usb_st + 136, v) }
+fn usb_q_cycle { -> peek32(usb_st + 140) }
+fn usb_set_q_cycle v { poke32(usb_st + 140, v) }
+
+usb_set_xhci(0)
+usb_set_op(0)
+usb_set_rt(0)
+usb_set_db(0)
+usb_set_ports(0)
+usb_set_slots(0)
+usb_set_ctxsz(32)
+usb_set_cmd_cycle(1)
+usb_set_evt_cycle(1)
+usb_set_cmd_i(0)
+usb_set_evt_i(0)
+usb_set_ndev(0)
+usb_set_kbd_slot(0)
+usb_set_kbd_dci(0)
+usb_set_mouse_slot(0)
+usb_set_mouse_dci(0)
+usb_set_msc_slot(0)
+usb_set_msc_in(0)
+usb_set_msc_out(0)
+usb_set_kbd_cycle(1)
+usb_set_mouse_cycle(1)
+usb_set_msc_in_cycle(1)
+usb_set_msc_out_cycle(1)
+usb_set_kbd_i(0)
+usb_set_mouse_i(0)
+usb_set_msc_in_i(0)
+usb_set_msc_out_i(0)
+usb_set_msc_ok(0)
+usb_set_tag(1)
+usb_set_ready(0)
+
+fn usb_ep_ring slot dci {
+    -> 0x1249000 + (slot * 8 + dci) * 256
+}
+
+fn usb_find {
+    bus = 0
+    loop {
+        when bus >= 8 { -> 0 - 1 }
+        slot = 0
+        loop {
+            when slot >= 32 { break }
+            id = hw_pci_read(bus, slot, 0, 0)
+            when hw_and(id, 65535) != 65535 {
+                cls = hw_pci_read(bus, slot, 0, 8)
+                when hw_shr(cls, 24) == 12 {
+                    when hw_and(hw_shr(cls, 16), 255) == 3 {
+                        hw_pci_enable(bus, slot, 0)
+                        usb_set_xhci(hw_bar(bus, slot, 0, 16))
+                        when usb_xhci() != 0 {
+                            cap = hw_r8(usb_xhci())
+                            hcs1 = hw_r32(usb_xhci() + 4)
+                            hcc1 = hw_r32(usb_xhci() + 16)
+                            usb_set_slots(hw_and(hcs1, 255))
+                            usb_set_ports(hw_and(hw_shr(hcs1, 24), 255))
+                            usb_set_ctxsz(32)
+                            when hw_bit(hcc1, 2) == 1 { usb_set_ctxsz(64) }
+                            usb_set_op(usb_xhci() + cap)
+                            usb_set_rt(usb_xhci() + hw_r32(usb_xhci() + 24) - hw_and(hw_r32(usb_xhci() + 24), 31))
+                            usb_set_db(usb_xhci() + hw_r32(usb_xhci() + 20) - hw_and(hw_r32(usb_xhci() + 20), 3))
+                            -> 0
+                        }
+                    }
+                }
+            }
+            slot = slot + 1
+        }
+        bus = bus + 1
+    }
+    -> 0 - 1
+}
+
+fn usb_ring_cmd a b c d {
+    trb = 0x1241000 + usb_cmd_i() * 16
+    hw_w32(trb, a)
+    hw_w32(trb + 4, b)
+    hw_w32(trb + 8, c)
+    hw_w32(trb + 12, d + usb_cmd_cycle())
+    usb_set_cmd_i(usb_cmd_i() + 1)
+    when usb_cmd_i() == 15 {
+        link = 0x1241000 + 240
+        hw_w32(link, 0x1241000)
+        hw_w32(link + 4, 0)
+        hw_w32(link + 8, 0)
+        hw_w32(link + 12, 6144 + 2 + usb_cmd_cycle())
+        usb_set_cmd_i(0)
+        usb_set_cmd_cycle(1 - usb_cmd_cycle())
+    }
+    hw_w32(usb_db(), 0)
+}
+
+fn usb_take_event {
+    trb = 0x1242000 + usb_evt_i() * 16
+    when hw_bit(hw_r32(trb + 12), 0) != usb_evt_cycle() { -> 0 }
+    poke32(usb_ev, hw_r32(trb))
+    poke32(usb_ev + 4, hw_r32(trb + 4))
+    poke32(usb_ev + 8, hw_r32(trb + 8))
+    poke32(usb_ev + 12, hw_r32(trb + 12))
+    usb_set_evt_i(usb_evt_i() + 1)
+    when usb_evt_i() == 16 {
+        usb_set_evt_i(0)
+        usb_set_evt_cycle(1 - usb_evt_cycle())
+    }
+    hw_w64(usb_rt() + 56, 0x1242000 + usb_evt_i() * 16 + 8)
+    -> 1
+}
+
+fn usb_wait_event typ {
+    start = bridge.ticks()
+    loop {
+        when bridge.ticks() >= start + 400 { -> 0 - 1 }
+        when usb_take_event() == 1 {
+            t = hw_and(hw_shr(peek32(usb_ev + 12), 10), 63)
+            when t != 34 {
+                when typ == 0 {
+                    cc = hw_shr(peek32(usb_ev + 8), 24)
+                    when cc == 1 { -> 0 }
+                    when cc == 13 { -> 0 }
+                    -> 0 - 1
+                }
+                when t == typ {
+                    cc = hw_shr(peek32(usb_ev + 8), 24)
+                    when cc == 1 { -> 0 }
+                    when cc == 13 { -> 0 }
+                    -> 0 - 1
+                }
+            }
+        }
+    }
+    -> 0 - 1
+}
+
+fn usb_port_reset port {
+    portsc = usb_op() + 1024 + port * 16
+    v = hw_r32(portsc)
+    when hw_bit(v, 0) == 0 { -> 0 - 1 }
+    hw_w32(portsc, hw_or(hw_and(v, 0x0E00C3E0), 512) + 16)
+    when hw_wait_ms(portsc, 16, 0, 400) != 0 { -> 0 - 1 }
+    v = hw_r32(portsc)
+    when hw_bit(v, 1) == 0 { -> 0 - 1 }
+    -> 0
+}
+
+fn usb_address port {
+    usb_ring_cmd(0, 0, 0, 9216)
+    when usb_wait_event(33) != 0 { -> 0 }
+    slot = hw_shr(peek32(usb_ev + 12), 24)
+    when slot == 0 { -> 0 }
+    outctx = 0x1245000 + slot * 2048
+    hw_w64(0x1240000 + slot * 8, outctx)
+    hw_zero(0x1244000, 2048)
+    hw_zero(outctx, 2048)
+    hw_zero(usb_ep_ring(slot, 1), 256)
+    speed = hw_and(hw_shr(hw_r32(usb_op() + 1024 + port * 16), 10), 15)
+    hw_w32(0x1244000 + 4, 3)
+    slotc = 0x1244000 + usb_ctxsz()
+    hw_w32(slotc, 0x08000000 + speed * 0x00100000)
+    hw_w32(slotc + 4, (port + 1) * 0x00010000)
+    ep0 = 0x1244000 + usb_ctxsz() * 2
+    hw_w32(ep0 + 4, 6 + 32 + 0x00400000)
+    hw_w64(ep0 + 8, usb_ep_ring(slot, 1) + 1)
+    hw_w32(ep0 + 16, 8)
+    usb_ring_cmd(0x1244000, 0, 0, 11264 + slot * 0x01000000)
+    when usb_wait_event(33) != 0 { -> 0 }
+    poke32(usb_ep0i + slot * 4, 0)
+    poke32(usb_ep0c + slot * 4, 1)
+    -> slot
+}
+
+fn usb_ep0_trb slot {
+    ring = usb_ep_ring(slot, 1)
+    idx = peek32(usb_ep0i + slot * 4)
+    cyc = peek32(usb_ep0c + slot * 4)
+    when idx >= 14 {
+        link = ring + 240
+        hw_w32(link, ring)
+        hw_w32(link + 4, 0)
+        hw_w32(link + 8, 0)
+        hw_w32(link + 12, 6144 + 2 + cyc)
+        idx = 0
+        cyc = 1 - cyc
+        poke32(usb_ep0c + slot * 4, cyc)
+    }
+    poke32(usb_ep0i + slot * 4, idx + 1)
+    -> ring + idx * 16
+}
+
+fn usb_control slot typ req value index len inn {
+    trt = 0
+    when len != 0 {
+        trt = 2
+        when inn == 1 { trt = 3 }
+    }
+    cyc = peek32(usb_ep0c + slot * 4)
+    when cyc == 0 { cyc = 1 }
+    when inn == 1 { hw_zero(0x1248000, 8) }
+    trb = usb_ep0_trb(slot)
+    hw_w32(trb, typ + req * 256 + value * 0x00010000)
+    hw_w32(trb + 4, index + len * 0x00010000)
+    hw_w32(trb + 8, 8)
+    hw_w32(trb + 12, 2048 + trt * 0x00010000 + cyc + 64)
+    when len != 0 {
+        trb = usb_ep0_trb(slot)
+        cyc = peek32(usb_ep0c + slot * 4)
+        hw_w32(trb, 0x1248000)
+        hw_w32(trb + 4, 0)
+        hw_w32(trb + 8, len)
+        flags = 3072 + cyc
+        when inn == 1 { flags = flags + 0x00010000 }
+        hw_w32(trb + 12, flags)
+        trb = usb_ep0_trb(slot)
+        cyc = peek32(usb_ep0c + slot * 4)
+        hw_w32(trb, 0)
+        hw_w32(trb + 4, 0)
+        hw_w32(trb + 8, 0)
+        flags = 4096 + cyc + 32
+        when inn == 0 { flags = flags + 0x00010000 }
+        hw_w32(trb + 12, flags)
+    } otherwise {
+        trb = usb_ep0_trb(slot)
+        cyc = peek32(usb_ep0c + slot * 4)
+        hw_w32(trb, 0)
+        hw_w32(trb + 4, 0)
+        hw_w32(trb + 8, 0)
+        hw_w32(trb + 12, 4096 + cyc + 32 + 0x00010000)
+    }
+    hw_w32(usb_db() + slot * 4, 1)
+    -> usb_wait_event(32)
+}
+
+fn usb_setup_ep slot dci typ mps {
+    ring = usb_ep_ring(slot, dci)
+    hw_zero(0x1244000, 2048)
+    hw_zero(ring, 256)
+    hw_w32(0x1244000 + 4, 1 + hw_pow2(dci))
+    slotc = 0x1244000 + usb_ctxsz()
+    hw_from(0x1245000 + slot * 2048 + usb_ctxsz(), usb_ctxb, usb_ctxsz())
+    hw_to(slotc, usb_ctxb, usb_ctxsz())
+    hw_w32(slotc, hw_and(hw_r32(slotc), 0x07FFFFFF) + dci * 0x08000000)
+    ep = 0x1244000 + usb_ctxsz() * (dci + 1)
+    hw_w32(ep + 4, 6 + typ * 8 + mps * 0x00010000)
+    hw_w64(ep + 8, ring + 1)
+    hw_w32(ep + 16, mps)
+    usb_ring_cmd(0x1244000, 0, 0, 12288 + slot * 0x01000000)
+    -> usb_wait_event(33)
+}
+
+fn usb_queue slot dci addr idx cycle {
+    ring = usb_ep_ring(slot, dci)
+    when idx == 15 {
+        link = ring + 240
+        hw_w32(link, ring)
+        hw_w32(link + 4, 0)
+        hw_w32(link + 8, 0)
+        hw_w32(link + 12, 6144 + 2 + cycle)
+        idx = 0
+        cycle = 1 - cycle
+    }
+    trb = ring + idx * 16
+    hw_w32(trb, addr)
+    hw_w32(trb + 4, 0)
+    hw_w32(trb + 8, 8)
+    hw_w32(trb + 12, 1024 + 32 + cycle)
+    hw_w32(usb_db() + slot * 4, dci)
+    usb_set_q_idx(idx + 1)
+    usb_set_q_cycle(cycle)
+}
+
+usb_set_q_idx(0)
+usb_set_q_cycle(1)
+
+fn usb_bulk slot dci addr len idx cycle {
+    ring = usb_ep_ring(slot, dci)
+    when idx == 15 {
+        link = ring + 240
+        hw_w32(link, ring)
+        hw_w32(link + 4, 0)
+        hw_w32(link + 8, 0)
+        hw_w32(link + 12, 6144 + 2 + cycle)
+        idx = 0
+        cycle = 1 - cycle
+    }
+    trb = ring + idx * 16
+    hw_w32(trb, addr)
+    hw_w32(trb + 4, 0)
+    hw_w32(trb + 8, len)
+    hw_w32(trb + 12, 1024 + 32 + cycle)
+    hw_w32(usb_db() + slot * 4, dci)
+    usb_set_q_idx(idx + 1)
+    usb_set_q_cycle(cycle)
+    -> usb_wait_event(32)
+}
+
+fn usb_parse slot n {
+    i = 0
+    iclass = 0
+    proto = 0
+    loop {
+        when i + 1 >= n { -> 0 }
+        ln = usb_cfg[i]
+        typ = usb_cfg[i + 1]
+        when ln < 2 { -> 0 }
+        when typ == 4 {
+            when i + 8 < n {
+                iclass = usb_cfg[i + 5]
+                proto = usb_cfg[i + 7]
+            }
+        }
+        when typ == 5 {
+            when i + 6 < n {
+                ep = usb_cfg[i + 2]
+                attr = hw_and(usb_cfg[i + 3], 3)
+                mps = usb_cfg[i + 4] + usb_cfg[i + 5] * 256
+                when iclass == 3 {
+                    when attr == 3 {
+                        when hw_bit(ep, 7) == 1 {
+                            when proto == 1 {
+                                when usb_kbd_slot() == 0 {
+                                    dci = hw_and(ep, 15) * 2 + 1
+                                    when usb_setup_ep(slot, dci, 7, mps) == 0 {
+                                        usb_set_kbd_slot(slot)
+                                        usb_set_kbd_dci(dci)
+                                        usb_queue(slot, dci, 0x124A000, usb_kbd_i(), usb_kbd_cycle())
+                                        usb_set_kbd_i(usb_q_idx())
+                                        usb_set_kbd_cycle(usb_q_cycle())
+                                    }
+                                }
+                            }
+                            when proto == 2 {
+                                when usb_mouse_slot() == 0 {
+                                    dci = hw_and(ep, 15) * 2 + 1
+                                    when usb_setup_ep(slot, dci, 7, mps) == 0 {
+                                        usb_set_mouse_slot(slot)
+                                        usb_set_mouse_dci(dci)
+                                        usb_queue(slot, dci, 0x124A010, usb_mouse_i(), usb_mouse_cycle())
+                                        usb_set_mouse_i(usb_q_idx())
+                                        usb_set_mouse_cycle(usb_q_cycle())
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                when iclass == 8 {
+                    when attr == 2 {
+                        dci = hw_and(ep, 15) * 2
+                        etyp = 2
+                        when hw_bit(ep, 7) == 1 {
+                            dci = dci + 1
+                            etyp = 6
+                        }
+                        when usb_setup_ep(slot, dci, etyp, mps) == 0 {
+                            usb_set_msc_slot(slot)
+                            when hw_bit(ep, 7) == 1 { usb_set_msc_in(dci) }
+                            when hw_bit(ep, 7) == 0 { usb_set_msc_out(dci) }
+                        }
+                    }
+                }
+            }
+        }
+        i = i + ln
+    }
+    -> 0
+}
+
+fn val_usb_init {
+    when hw_bare() == 0 { -> 0 - 1 }
+    usb_set_ndev(0)
+    usb_set_kbd_slot(0)
+    usb_set_mouse_slot(0)
+    usb_set_msc_slot(0)
+    usb_set_msc_in(0)
+    usb_set_msc_out(0)
+    usb_set_msc_ok(0)
+    usb_set_ready(0)
+    when usb_find() != 0 { -> 0 - 1 }
+    hw_w32(usb_op(), hw_r32(usb_op()) - hw_and(hw_r32(usb_op()), 1))
+    hw_wait_ms(usb_op() + 4, 1, 1, 200)
+    hw_w32(usb_op(), hw_or(hw_r32(usb_op()), 2))
+    when hw_wait_ms(usb_op(), 2, 0, 500) != 0 { -> 0 - 1 }
+    hw_wait_ms(usb_op() + 4, 2048, 0, 500)
+    hw_zero(0x1240000, 256)
+    hw_zero(0x1241000, 256)
+    hw_zero(0x1242000, 256)
+    hw_w64(usb_op() + 48, 0x1240000)
+    hw_w32(usb_op() + 56, usb_slots())
+    hw_w64(usb_op() + 24, 0x1241000 + 1)
+    hw_w64(0x1243000, 0x1242000)
+    hw_w32(0x1243008, 16)
+    hw_w32(usb_rt() + 40, 1)
+    hw_w64(usb_rt() + 48, 0x1243000)
+    hw_w64(usb_rt() + 56, 0x1242000 + 8)
+    hw_w32(usb_rt() + 32, 0)
+    usb_set_cmd_cycle(1)
+    usb_set_evt_cycle(1)
+    usb_set_cmd_i(0)
+    usb_set_evt_i(0)
+    hw_w32(usb_op(), hw_or(hw_r32(usb_op()), 1))
+    hw_wait_ms(usb_op() + 4, 1, 0, 200)
+    i = 0
+    loop {
+        when i >= usb_ports() { break }
+        when usb_ndev() >= 8 { break }
+        when usb_port_reset(i) == 0 {
+            slot = usb_address(i)
+            when slot != 0 {
+                when usb_control(slot, 128, 6, 256, 0, 18, 1) == 0 {
+                    hw_from(0x1248000, usb_cfg, 18)
+                    usb_slot[usb_ndev()] = slot
+                    usb_class[usb_ndev()] = usb_cfg[4]
+                    when usb_control(slot, 128, 6, 512, 0, 9, 1) == 0 {
+                        hw_from(0x1248000, usb_cfg, 9)
+                        total = usb_cfg[2] + usb_cfg[3] * 256
+                        when total > 256 { total = 256 }
+                        when usb_control(slot, 128, 6, 512, 0, total, 1) == 0 {
+                            hw_from(0x1248000, usb_cfg, total)
+                            when usb_class[usb_ndev()] == 0 { usb_class[usb_ndev()] = usb_cfg[14] }
+                            usb_control(slot, 0, 9, usb_cfg[5], 0, 0, 0)
+                            when usb_class[usb_ndev()] == 3 {
+                                usb_control(slot, 33, 11, 0, 0, 0, 0)
+                            }
+                            usb_parse(slot, total)
+                            when usb_msc_slot() == slot {
+                                when usb_msc_in() != 0 {
+                                    when usb_msc_out() != 0 { usb_set_msc_ok(1) }
+                                }
+                            }
+                        }
+                    }
+                    usb_set_ndev(usb_ndev() + 1)
+                }
+            }
+        }
+        i = i + 1
+    }
+    usb_set_ready(1)
+    -> usb_ndev()
+}
+
+fn val_usb_count {
+    -> usb_ndev()
+}
+
+fn val_usb_class i {
+    when i < 0 { -> 0 }
+    when i >= usb_ndev() { -> 0 }
+    -> usb_class[i]
+}
+
+fn val_usb_msc_ready {
+    -> usb_msc_ok()
+}
+
+fn val_usb_msc_magic {
+    when usb_msc_ok() == 0 { -> 0 - 1 }
+    hw_zero(0x124B000, 31)
+    hw_w8(0x124B000, 85)
+    hw_w8(0x124B001, 83)
+    hw_w8(0x124B002, 66)
+    hw_w8(0x124B003, 67)
+    hw_w32(0x124B004, usb_tag())
+    usb_set_tag(usb_tag() + 1)
+    hw_w32(0x124B008, 512)
+    hw_w8(0x124B00C, 128)
+    hw_w8(0x124B00E, 10)
+    hw_w8(0x124B00F, 40)
+    hw_w8(0x124B017, 1)
+    when usb_bulk(usb_msc_slot(), usb_msc_out(), 0x124B000, 31, usb_msc_out_i(), usb_msc_out_cycle()) != 0 { -> 0 - 1 }
+    usb_set_msc_out_i(usb_q_idx())
+    usb_set_msc_out_cycle(usb_q_cycle())
+    when usb_bulk(usb_msc_slot(), usb_msc_in(), 0x124B040, 512, usb_msc_in_i(), usb_msc_in_cycle()) != 0 { -> 0 - 1 }
+    usb_set_msc_in_i(usb_q_idx())
+    usb_set_msc_in_cycle(usb_q_cycle())
+    when usb_bulk(usb_msc_slot(), usb_msc_in(), 0x124B280, 13, usb_msc_in_i(), usb_msc_in_cycle()) != 0 { -> 0 - 1 }
+    usb_set_msc_in_i(usb_q_idx())
+    usb_set_msc_in_cycle(usb_q_cycle())
+    when hw_r8(0x124B280) != 85 { -> 0 - 1 }
+    when hw_r8(0x124B28C) != 0 { -> 0 - 1 }
+    hw_from(0x124B040, usb_sec, 512)
+    -> hw_u32le(usb_sec, 0)
+}
