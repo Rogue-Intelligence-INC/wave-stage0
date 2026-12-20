@@ -399,7 +399,7 @@ wave0.exe system/cli.wave -o out/cli.wave
 
 ## 19. Val OS
 
-Val OS 用 Wave 写在 `val/`。C 只保留编译器、装载器、BIOS 引导、启动盘 VALVOL2 读写，以及 `syscall.hw` 的 PCI、MMIO、端口和物理字节搬运。网络、USB、提示音和附属磁盘由 Wave 驱动完成。
+Val OS 的当前源码在 Valhalla 仓库的 `val-os/`。本仓库的 `val/` 保留同一套 Wave 系统，供语言门禁使用。C 只保留编译器、装载器、BIOS 引导、启动盘 VALVOL2 读写，以及 `syscall.hw` 的 PCI、MMIO、端口和物理字节搬运。网络、USB、提示音和附属磁盘由 Wave 驱动完成。
 
 ```
 wave0.exe val/val.wave -o out/val.wave

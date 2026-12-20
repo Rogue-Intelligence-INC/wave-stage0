@@ -2,7 +2,7 @@
 
 Wave 是把组合规则转译为机器行为的语言。程序写意图与规则组合，编译器经 `lex/parse -> rewrite (9 个基础算子 + 框) -> derive (统一场选路 + x86-64 代码生成) -> emit` 直接产出二进制 **Wave 文件（v4）**（以及独立可运行的 `--elf`）。
 
-当前仓库是可运行的 Wave Stage 0 实现：动态 Fate 版本、静态整数版本、GPU、Tile 四池内存、数据库、管道、图形、本机操作系统桥，以及用 Wave 写的命令行系统（`system/cli.wave`）与 Val OS（`val/`）。Val OS 是自己的系统：宿主使用 VALVOL2 卷，裸机由 BIOS 引导到空白虚拟机，网络、USB、提示音和附属磁盘由 Wave 驱动完成。当前入口是命令行。规格见 [`SPEC.md`](SPEC.md)，手册见 [`docs/handbook.md`](docs/handbook.md)。
+当前仓库是可运行的 Wave Stage 0 实现：动态 Fate 版本、静态整数版本、GPU、Tile 四池内存、数据库、管道、图形、本机操作系统桥，以及用 Wave 写的命令行系统（`system/cli.wave`）。Val OS 是自己的系统，当前源码在 [Valhalla/val-os](https://github.com/Rogue-Intelligence-INC/Valhalla/tree/main/val-os)。本仓库仍保留 `val/` 作为语言侧对照与门禁。规格见 [`SPEC.md`](SPEC.md)，手册见 [`docs/handbook.md`](docs/handbook.md)。
 
 原始参考实现仍在 `Wave`、`wave-c`、`wave-bin`、`wave-asm`。本仓库不改那些树。
 
@@ -75,7 +75,7 @@ GPU 加速对两个版本都有效，并且从启动开始作用于框架本身�
 ./out/program.elf
 ```
 
-宿主上的 Val 使用自己的卷 `out/val.vol`，格式是 VALVOL2 Fate 容器。裸机启动会枚举全部设备，并用 AHCI、NVMe、xHCI、e1000 这类公开通用接口绑定驱动，再由 Fate 记录和适应。`val/hw.wave` 提供 PCI、MMIO、端口和物理内存访问；`val/net.wave`、`val/usb.wave`、`val/audio.wave`、`val/disk.wave` 用命名状态函数和十六进制地址完成以太网、USB、提示音和附属磁盘。C 只保留编译器、装载器、BIOS 引导、启动盘读写和 `syscall.hw` 机器搬运。当前系统是命令行，登录和 shell 走串口。
+Val OS 的当前源码在 [Valhalla/val-os](https://github.com/Rogue-Intelligence-INC/Valhalla/tree/main/val-os)。宿主使用 VALVOL2 卷。裸机启动会枚举全部设备，网络、USB、提示音和附属磁盘由 Wave 驱动完成。本仓库的 `val/` 与那边保持同一套系统，供语言门禁使用。当前系统是命令行，登录和 shell 走串口。
 
 裸机 Val 镜像：
 
