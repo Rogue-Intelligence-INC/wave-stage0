@@ -270,6 +270,7 @@ static int stage0(void) {
         {"when", "gates/when.wave", "small\nyes\n"},
         {"loop", "gates/loop.wave", "0\n1\n2\n"},
         {"fn", "gates/fn.wave", "30\n"},
+        {"rule", "gates/rule.wave", "rule ok\n"},
         {"fact", "gates/fact.wave", "120\n"},
         {"peek", "gates/peek.wave", "65\n"},
         {"buf", "gates/buf.wave", "16\n"},
@@ -494,6 +495,7 @@ static int stage_static(void) {
         {"when", "gates/when.wave", "small\nyes\n"},
         {"loop", "gates/loop.wave", "0\n1\n2\n"},
         {"fn", "gates/fn.wave", "30\n"},
+        {"rule", "gates/rule.wave", "rule ok\n"},
         {"fact", "gates/fact.wave", "120\n"},
         {"peek", "gates/peek.wave", "65\n"},
         {"buf", "gates/buf.wave", "16\n"},
@@ -591,6 +593,7 @@ static int boot(void) {
         {"when", "small\nyes\n"},
         {"loop", "0\n1\n2\n"},
         {"fn", "30\n"},
+        {"rule", "rule ok\n"},
         {"fact", "120\n"},
         {"peek", "65\n"},
         {"buf", "16\n"},
@@ -616,7 +619,7 @@ static int boot(void) {
     snprintf(detail, sizeof(detail), "bytes=%lu", (unsigned long)bytes);
     report(ok, "B1==B2", detail);
 
-    for (i = 0; i < 11; i++) {
+    for (i = 0; i < 12; i++) {
         snprintf(src, sizeof(src), "gates/%s.wave", gates[i].name);
         snprintf(wave, sizeof(wave), "out/%s_b1.wave", gates[i].name);
         snprintf(script, sizeof(script), "chmod +x wave; ./wave out/boot_b1.wave %s %s", src, wave);

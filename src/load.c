@@ -16,7 +16,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <netinet/in.h>
+#include <signal.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -334,7 +337,7 @@ static int ipc_open(void) {
     return 0;
 }
 
-static int ipc_alive(void) {
+static int ipc_alive_once(void) {
     GpuIpcHdr a, b;
     if (g_ipc_fd < 0 && ipc_open() != 0) return 0;
     if (ipc_pread(&a, sizeof(a), 0) != 0) return 0;
@@ -344,14 +347,55 @@ static int ipc_alive(void) {
     return b.ready && b.beat != a.beat;
 }
 
+static int gpud_listening(void) {
+    struct sockaddr_in addr;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    int ok;
+    if (fd < 0) return 0;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(GPU_IPC_PORT);
+    addr.sin_addr.s_addr = htonl(0x7f000001u);
+    ok = connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0;
+    close(fd);
+    return ok;
+}
+
+static int ipc_alive(void) {
+    int i;
+    for (i = 0; i < 50; i++) {
+        if (ipc_alive_once() || gpud_listening()) return 1;
+        usleep(20000);
+    }
+    return 0;
+}
+
+static void spawn_detached(const char *prog, char *const argv[]) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        int fd = open("/dev/null", O_RDWR);
+        if (fd >= 0) {
+            dup2(fd, 0);
+            dup2(fd, 1);
+            dup2(fd, 2);
+            if (fd > 2) close(fd);
+        }
+        execvp(prog, argv);
+        _exit(127);
+    }
+}
+
 static void gpu_base_start(void) {
     int i;
     if (ipc_open() != 0) return;
     if (!ipc_alive()) {
-        system("cmd.exe /C start /B \"\" wave_gpud.exe >nul 2>nul");
-        system("./wave_gpud.exe >/dev/null 2>&1 &");
-        for (i = 0; i < 150; i++) {
-            if (ipc_alive()) break;
+        char *cmd_argv[] = {"cmd.exe", "/C", "start", "/B", "", "wave_gpud.exe", NULL};
+        char *gpud_argv[] = {"./wave_gpud.exe", NULL};
+        signal(SIGCHLD, SIG_IGN);
+        spawn_detached("cmd.exe", cmd_argv);
+        spawn_detached("./wave_gpud.exe", gpud_argv);
+        for (i = 0; i < 300; i++) {
+            if (ipc_alive_once() || gpud_listening()) break;
             usleep(20000);
         }
     }

@@ -71,7 +71,7 @@ static void store_tile_rax(Ctx *C, int slot) {
 void emit_fate_boot(Ctx *C, Field field) {
     store_slot_imm(C, FATE_SLOT_ON, C->img->fate ? 1 : 0);
     store_slot_imm(C, FATE_SLOT_COLLAPSED, 0);
-    store_slot_imm(C, FATE_SLOT_PATH, field.i > 0.7 ? 1 : 0);
+    store_slot_imm(C, FATE_SLOT_PATH, field.i > FATE_DENSE_I ? 1 : 0);
     store_slot_imm(C, FATE_SLOT_TICKS, 0);
     store_slot_imm(C, FATE_SLOT_BEST0, 0);
     store_slot_imm(C, FATE_SLOT_BEST1, 0);

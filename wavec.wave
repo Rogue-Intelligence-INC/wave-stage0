@@ -27,6 +27,7 @@ buf brc 32
 buf callee 32
 buf lhs 32
 buf cstk 512
+buf fnkeep 32
 
 src_n = 0
 ti = 0
@@ -42,6 +43,9 @@ ns = 0
 in_fn = 0
 loop_d = 0
 nret = 0
+np = 0
+fn_n = 0
+rule_closed = 0
 str_cur = 0
 buf_bump = 0
 out_i64_off = 0
@@ -144,11 +148,9 @@ fn add_ro b {
     ro_n = ro_n + 1
 }
 
-fn is_digit c {
-    when c < 48 { -> 0 }
-    when c > 57 { -> 0 }
-    -> 1
-}
+fn is_digit(c) ? c < 48 -> 0
+fn is_digit(c) ? c > 57 -> 0
+fn is_digit(c) -> 1
 
 fn is_alpha c {
     when c == 95 { -> 1 }
@@ -161,10 +163,8 @@ fn is_alpha c {
     -> 0
 }
 
-fn is_alnum c {
-    when is_digit(c) { -> 1 }
-    -> is_alpha(c)
-}
+fn is_alnum(c) ? is_digit(c) -> 1
+fn is_alnum(c) -> is_alpha(c)
 
 fn is_xdigit c {
     when is_digit(c) { -> 1 }
@@ -177,16 +177,12 @@ fn is_xdigit c {
     -> 0
 }
 
-fn xval c {
-    when is_digit(c) { -> c - 48 }
-    when c >= 97 { -> c - 87 }
-    -> c - 55
-}
+fn xval(c) ? is_digit(c) -> c - 48
+fn xval(c) ? c >= 97 -> c - 87
+fn xval(c) -> c - 55
 
-fn src_at i {
-    when i >= src_n { -> 0 }
-    -> src[i]
-}
+fn src_at(i) ? i >= src_n -> 0
+fn src_at(i) -> src[i]
 
 fn add_tok k v n {
     when ntok >= 16384 { fail(12) }
@@ -418,7 +414,10 @@ fn lex {
                                                                                                 }
                                                                                                 otherwise { add_tok(14, 0, 0) }
                                                                                             }
-                                                                                            otherwise { fail(17) }
+                                                                                            otherwise {
+                                                                                                when c == 63 { add_tok(27, 0, 0) }
+                                                                                                otherwise { fail(17) }
+                                                                                            }
                                                                                         }
                                                                                     }
                                                                                 }
@@ -1321,10 +1320,20 @@ fn skip_stmt_or_block {
             next()
             loop {
                 when kind() == 21 { break }
+                when kind() == 27 { break }
+                when kind() == 25 { break }
                 when kind() == 0 { fail(45) }
                 next()
             }
-            skip_block()
+            when kind() == 21 { skip_block() }
+            otherwise {
+                loop {
+                    when kind() == 1 { break }
+                    when kind() == 0 { break }
+                    when kind() == 22 { break }
+                    next()
+                }
+            }
             -> 0
         }
         when kw_when() {
@@ -1607,6 +1616,26 @@ fn parse_stmt {
             -> 0
         }
         fail(52)
+        -> 0
+    }
+    when kind() == 27 {
+        next()
+        parse_expr()
+        e8(72)
+        e8(133)
+        e8(192)
+        e8(15)
+        e8(132)
+        jz = here()
+        e32(0)
+        expect(25)
+        parse_expr()
+        e8(233)
+        when nret >= 64 { fail(53) }
+        store64(rfx, nret, here())
+        nret = nret + 1
+        e32(0)
+        patch32(jz, here() - (jz + 4))
         -> 0
     }
     when kind() == 25 {
@@ -1950,32 +1979,87 @@ fn emit_arg_helpers {
     e8(195)
 }
 
-fn compile_fn {
-    next()
-    when kind() != 2 { fail(60) }
-    n = copy_nm()
-    next()
-    add_fn(nm, n)
-    nl = 0
-    in_fn = 1
-    nret = 0
-    np = 0
+fn keep_fn {
+    i = 0
+    loop {
+        when i >= fn_n { break }
+        poke(fnkeep + i, nm[i])
+        i = i + 1
+    }
+    poke(fnkeep + fn_n, 0)
+    -> 0
+}
+
+fn take_param {
+    when np >= 6 { fail(61) }
+    pn = copy_nm()
+    add_param(nm, pn)
+    i = 0
+    loop {
+        when i >= pn { break }
+        poke(path + np * 24 + i, nm[i])
+        i = i + 1
+    }
+    poke(path + np * 24 + 23, pn)
+    np = np + 1
+    -> 0
+}
+
+fn skip_fn_params {
+    when kind() == 17 {
+        next()
+        loop {
+            when kind() == 18 { break }
+            when kind() == 0 { fail(60) }
+            next()
+        }
+        expect(18)
+        -> 0
+    }
     loop {
         when kind() != 2 { break }
-        when np >= 6 { fail(61) }
-        pn = copy_nm()
-        add_param(nm, pn)
-        i = 0
-        loop {
-            when i >= pn { break }
-            poke(path + np * 24 + i, nm[i])
-            i = i + 1
-        }
-        poke(path + np * 24 + 23, pn)
-        np = np + 1
         next()
     }
-    emit_prologue()
+    -> 0
+}
+
+fn compile_rule_clause {
+    when kind() == 27 {
+        next()
+        parse_expr()
+        e8(72)
+        e8(133)
+        e8(192)
+        e8(15)
+        e8(132)
+        jz = here()
+        e32(0)
+        expect(25)
+        parse_expr()
+        e8(233)
+        when nret >= 64 { fail(53) }
+        store64(rfx, nret, here())
+        nret = nret + 1
+        e32(0)
+        patch32(jz, here() - (jz + 4))
+        -> 0
+    }
+    when kind() == 25 {
+        next()
+        parse_expr()
+        e8(233)
+        when nret >= 64 { fail(53) }
+        store64(rfx, nret, here())
+        nret = nret + 1
+        e32(0)
+        rule_closed = 1
+        -> 0
+    }
+    fail(63)
+    -> 0
+}
+
+fn store_fn_params {
     i = 0
     loop {
         when i >= np { break }
@@ -2027,7 +2111,10 @@ fn compile_fn {
         store_name(nm, pn)
         i = i + 1
     }
-    parse_block()
+    -> 0
+}
+
+fn finish_fn {
     mov_rax_imm(0)
     e8(233)
     store64(rfx, nret, here())
@@ -2043,6 +2130,94 @@ fn compile_fn {
     }
     emit_epilogue()
     in_fn = 0
+    -> 0
+}
+
+fn compile_rule_fn {
+    when find_fn(fnkeep, fn_n) >= 0 { fail(62) }
+    add_fn(fnkeep, fn_n)
+    in_fn = 1
+    nret = 0
+    rule_closed = 0
+    emit_prologue()
+    store_fn_params()
+    loop {
+        compile_rule_clause()
+        when rule_closed { break }
+        skip_nl()
+        saved = ti
+        more = 0
+        when kind() == 2 {
+            when kw_fn() {
+                next()
+                when kind() == 2 {
+                    cn = copy_nm()
+                    when name_eq(fnkeep, fn_n, nm, cn) {
+                        next()
+                        skip_fn_params()
+                        more = 1
+                    }
+                }
+            }
+        }
+        when more == 0 {
+            ti = saved
+            break
+        }
+    }
+    finish_fn()
+    -> 0
+}
+
+fn compile_fn {
+    next()
+    when kind() != 2 { fail(60) }
+    fn_n = copy_nm()
+    keep_fn()
+    next()
+    nl = 0
+    in_fn = 1
+    nret = 0
+    np = 0
+    when kind() == 17 {
+        next()
+        when kind() != 18 {
+            loop {
+                when kind() != 2 { fail(60) }
+                take_param()
+                next()
+                when kind() == 23 { next() }
+                otherwise { break }
+            }
+        }
+        expect(18)
+    }
+    otherwise {
+        loop {
+            when kind() != 2 { break }
+            take_param()
+            next()
+        }
+    }
+    i = 0
+    loop {
+        when i >= fn_n { break }
+        nm[i] = peek(fnkeep + i)
+        i = i + 1
+    }
+    when kind() == 27 {
+        compile_rule_fn()
+        -> 0
+    }
+    when kind() == 25 {
+        compile_rule_fn()
+        -> 0
+    }
+    add_fn(nm, fn_n)
+    emit_prologue()
+    store_fn_params()
+    parse_block()
+    finish_fn()
 }
 
 fn prescan_globals {

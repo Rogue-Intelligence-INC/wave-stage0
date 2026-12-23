@@ -6,7 +6,8 @@
 #define WAVE_MAX_SRC (1u << 20)
 #define WAVE_MAX_INC 64
 
-static char *g_seen[WAVE_MAX_INC];
+static char **g_seen;
+static int g_seen_cap;
 static int g_nseen;
 
 static char *read_file(const char *path, size_t *n) {
@@ -54,7 +55,11 @@ static int seen_path(const char *path) {
 }
 
 static void add_seen(const char *path) {
-    if (g_nseen >= WAVE_MAX_INC) die("too many use files");
+    if (g_nseen >= g_seen_cap) {
+        g_seen_cap = g_seen_cap ? g_seen_cap * 2 : 16;
+        g_seen = realloc(g_seen, (size_t)g_seen_cap * sizeof(*g_seen));
+        if (!g_seen) die("out of memory");
+    }
     g_seen[g_nseen++] = xstrdup(path);
 }
 
@@ -135,7 +140,7 @@ static void expand_file(const char *path, char **dst, size_t *n, size_t *cap) {
 }
 
 int main(int argc, char **argv) {
-    const char *in = NULL, *out = NULL;
+    const char *in = NULL, *out = NULL, *native_entry = NULL;
     int fmt = 0;
     int statik = 0;
     for (int i = 1; i < argc; i++) {
@@ -146,10 +151,12 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--wave") == 0) fmt = 0;
         else if (strcmp(argv[i], "--static") == 0) statik = 1;
         else if (strcmp(argv[i], "--dynamic") == 0) statik = 0;
+        else if (strcmp(argv[i], "--native-entry") == 0 && i + 1 < argc) native_entry = argv[++i];
         else if (argv[i][0] != '-') in = argv[i];
         else die("unknown arg %s", argv[i]);
     }
-    if (!in || !out) die("usage: wave0 program.wave -o out.wave [--static|--dynamic] [--elf|--pe|--macho]");
+    if (!in || !out) die("usage: wave0 program.wave -o out.wave [--static|--dynamic] [--elf|--pe|--macho] [--native-entry function]");
+    if (native_entry && (!statik || fmt)) die("--native-entry requires --static and Wave output");
 
     char *src = xmalloc(WAVE_MAX_SRC);
     size_t n = 0, cap = WAVE_MAX_SRC;
@@ -160,7 +167,7 @@ int main(int argc, char **argv) {
     Program *P = parse_program(&L);
     Op *root = rewrite_program(P);
     Image img;
-    if (statik) derive_x86_64_static(root, P->field, &img);
+    if (statik) derive_x86_64_static(root, P->field, &img, native_entry);
     else derive_x86_64(root, P->field, &img);
     int rc = fmt == 1 ? emit_elf(out, &img) : fmt == 2 ? emit_pe(out, &img) : fmt == 3 ? emit_macho(out, &img) : emit_wave(out, &img);
     if (rc != 0) die("cannot write %s", out);

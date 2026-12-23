@@ -1,0 +1,256 @@
+# Wave machine image writer. Adapted from wavec's e8/e32/e64 and patch_all,
+# wavebin_bootstrap's flat output and waveasm_bootstrap's symbol output.
+# Build time only. No host pointers or runtime dependencies in target bytes.
+buf code 589824
+buf symbols 32768
+buf names 32768
+buf buckets 16384
+names_n = 0
+buf fixups 131072
+buf file_name 512
+buf digits 32
+code_n = 0
+origin = 0
+sym_n = 0
+fix_n = 0
+zero_base = 0
+cpu_bits = 64
+fn fail reason {
+    out reason
+    syscall.exit(1)
+}
+fn image address bits {
+    origin = address
+    cpu_bits = bits
+    code_n = 0
+    sym_n = 0
+    fix_n = 0
+    names_n = 0
+    i = 0
+    loop {
+        when i >= 4096 { break }
+        poke32(buckets + i * 4, 0)
+        i = i + 1
+    }
+    zero_base = 0
+}
+fn here -> code_n
+fn position -> origin + here()
+fn space n {
+    when n < 0 || (zero_base == 0 && code_n + n > 589824) { fail("machine image overflow") }
+    when zero_base != 0 {
+        code_n = code_n + n
+        -> 0
+    }
+    loop {
+        ? n == 0 -> 0
+        code[code_n] = 0
+        code_n = code_n + 1
+        n = n - 1
+    }
+}
+fn align_to n { space((n - position() % n) % n) }
+fn e8 b {
+    when code_n >= 589824 || zero_base != 0 { fail("write outside initialized image") }
+    code[code_n] = b
+    code_n = code_n + 1
+}
+fn e16 v {
+    e8(v)
+    e8((v - (v % 256 + 256) % 256) / 256)
+}
+fn e32 v {
+    when zero_base != 0 { fail("initialized word in BSS") }
+    space(4)
+    poke32(code + code_n - 4, v)
+}
+fn e64 v {
+    when zero_base != 0 { fail("initialized quad in BSS") }
+    space(8)
+    poke64(code + code_n - 8, v)
+}
+fn bytes_of s {
+    i = 0
+    loop {
+        ? i >= len(s) -> 0
+        e8(s[i])
+        i = i + 1
+    }
+}
+fn cstring s {
+    bytes_of(s)
+    e8(0)
+}
+fn file_open path flags {
+    i = 0
+    when len(path) >= 512 { fail("path too long") }
+    loop {
+        when i >= len(path) { break }
+        file_name[i] = path[i]
+        i = i + 1
+    }
+    file_name[i] = 0
+    fd = syscall.open(file_name, flags, 420)
+    when fd < 0 { fail(path) }
+    -> fd
+}
+fn send_bytes fd base count {
+    loop {
+        ? count == 0 -> 0
+        sent = syscall.write(fd, base, count)
+        when sent <= 0 { fail("image write failed") }
+        count = count - sent
+        base = base + sent
+    }
+}
+fn embed_wave path {
+    fd = file_open(path, 0)
+    start_at = here()
+    loop {
+        when code_n >= 589824 { fail("image too large") }
+        amount = syscall.read(fd, code + code_n, 589824 - code_n)
+        when amount < 0 { fail(path) }
+        when amount == 0 { break }
+        code_n = code_n + amount
+    }
+    syscall.close(fd)
+    off = code[start_at + 6] + 256 * code[start_at + 7]
+    when code_n - start_at <= off || off < 16 || peek32(code + start_at) != 0x45564157 || code[start_at + 4] != 4 { fail(path) }
+}
+# Intern names by content. Keep unresolved symbols separate from address zero.
+fn same_key ptr key {
+    n = len(key)
+    ? peek32(ptr) != n -> 0
+    i = 0
+    loop {
+        ? i >= n -> 1
+        ? peek(ptr + 4 + i) != key[i] -> 0
+        i = i + 1
+    }
+}
+fn intern key {
+    h = 0
+    i = 0
+    n = len(key)
+    loop {
+        when i >= n { break }
+        h = (h * 131 + key[i]) % 4096
+        i = i + 1
+    }
+    loop {
+        slot = peek32(buckets + h * 4)
+        when slot == 0 { break }
+        ? same_key(peek64(slot), key) -> slot
+        h = (h + 1) % 4096
+    }
+    when sym_n >= 2048 || names_n + n + 4 > 32768 { fail("symbol storage exhausted") }
+    ptr = names + names_n
+    poke32(ptr, n)
+    i = 0
+    loop {
+        when i >= n { break }
+        poke(ptr + 4 + i, key[i])
+        i = i + 1
+    }
+    names_n = names_n + 4 + n
+    slot = symbols + sym_n * 16
+    sym_n = sym_n + 1
+    poke32(buckets + h * 4, slot)
+    poke64(slot, ptr)
+    poke64(slot + 8, 0 - 1)
+    -> slot
+}
+fn declare key value {
+    a = intern(key)
+    when peek64(a + 8) != (0 - 1) { fail(key) }
+    poke64(a + 8, value)
+}
+fn mark key { declare(key, position()) }
+fn resolved slot {
+    v = peek64(slot + 8)
+    when v == (0 - 1) {
+        ptr = peek64(slot)
+        send_bytes(2, ptr + 4, peek32(ptr))
+        fail(" undefined symbol")
+    }
+    -> v
+}
+fn address_of key -> resolved(intern(key))
+fn relocate key width delta relative {
+    when zero_base != 0 { fail("relocation in BSS") }
+    when fix_n >= 4096 { fail("relocation storage exhausted") }
+    a = fixups + fix_n * 32
+    poke64(a, intern(key))
+    poke32(a + 8, code_n)
+    poke32(a + 12, width)
+    poke64(a + 16, delta)
+    poke64(a + 24, relative)
+    fix_n = fix_n + 1
+    space(width)
+}
+fn reference key { relocate(key, 8, 0, 0) }
+fn resolve_all {
+    i = 0
+    loop {
+        ? i >= fix_n -> 0
+        a = fixups + i * 32
+        at = peek32(a + 8)
+        width = peek32(a + 12)
+        v = resolved(peek64(a)) + peek64(a + 16)
+        span_max = 256
+        when width == 2 { span_max = 65536 }
+        when width == 4 { span_max = 4294967296 }
+        when peek64(a + 24) != 0 {
+            v = v - (origin + at + width)
+            when v < (0 - span_max / 2) || v >= span_max / 2 { fail("branch out of range") }
+        } otherwise {
+            when width < 8 && (v < 0 || v >= span_max) { fail("address overflow") }
+        }
+        when width == 8 { poke64(code + at, v) }
+        when width == 4 { poke32(code + at, v) }
+        when width <= 2 {
+            code[at] = v
+            when width == 2 { code[at + 1] = (v - code[at]) / 256 }
+        }
+        i = i + 1
+    }
+}
+fn finish path {
+    resolve_all()
+    size = code_n
+    when zero_base != 0 { size = zero_base }
+    fd = file_open(path, 577)
+    send_bytes(fd, code, size)
+    syscall.close(fd)
+}
+fn map_file path {
+    fd = file_open(path, 577)
+    i = 0
+    loop {
+        when i >= sym_n { break }
+        item = symbols + i * 16
+        v = peek64(item + 8)
+        j = 8
+        loop {
+            when j == 0 { break }
+            j = j - 1
+            digit = v % 16
+            when digit > 9 { digit = digit + 7 }
+            digits[j] = 48 + digit
+            v = v / 16
+        }
+        digits[8] = 32
+        digits[9] = 10
+        send_bytes(fd, digits, 9)
+        key = peek64(item)
+        send_bytes(fd, key + 4, peek32(key))
+        send_bytes(fd, digits + 9, 1)
+        i = i + 1
+    }
+    syscall.close(fd)
+}
+fn reserve key size boundary {
+    align_to(boundary)
+    mark(key)
+    space(size)
+}

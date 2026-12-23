@@ -82,7 +82,8 @@ int emit_wave(const char *path, const Image *img) {
     f[0] = 'W'; f[1] = 'A'; f[2] = 'V'; f[3] = 'E';
     f[4] = WAVE_FILE_VER;
     f[5] = 0;
-    put16(f + 6, WAVE_FILE_HDR);
+    if (img->entry_offset > UINT16_MAX - WAVE_FILE_HDR) die("native entry outside Wave header range");
+    put16(f + 6, (uint16_t)(WAVE_FILE_HDR + img->entry_offset));
     memcpy(f + WAVE_FILE_HDR, img->code, img->n);
     memcpy(f + WAVE_FILE_HDR + img->n, img->ro, img->nro);
     FILE *fp = fopen(path, "wb");

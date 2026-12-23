@@ -17,16 +17,22 @@ static void call_rt(Ctx *C, size_t target) {
     e8(C, 0xe8);
     e32(C, (uint32_t)(target - (here(C) + 4)));
 }
-typedef struct { size_t at[32]; int n; } Lab;
+typedef struct { size_t *at; int cap; int n; } Lab;
+static void lab_need(Lab *L) {
+    if (L->n < L->cap) return;
+    L->cap = L->cap ? L->cap * 2 : 16;
+    L->at = realloc(L->at, (size_t)L->cap * sizeof(*L->at));
+    if (!L->at) die("out of memory");
+}
 static void jcc(Ctx *C, uint8_t cc, Lab *L) {
     e8(C, 0x0f); e8(C, cc);
-    if (L->n >= 32) die("too many jumps");
+    lab_need(L);
     L->at[L->n++] = here(C);
     e32(C, 0);
 }
 static void jmp(Ctx *C, Lab *L) {
     e8(C, 0xe9);
-    if (L->n >= 32) die("too many jumps");
+    lab_need(L);
     L->at[L->n++] = here(C);
     e32(C, 0);
 }

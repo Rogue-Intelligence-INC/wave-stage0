@@ -45,7 +45,9 @@ Wave 源码
 - 假分支关键字是 `otherwise`。
 - 调用必须带括号：`add(10, 20)`。方法调用写作 `users.put("a", 1)`。
 - `draw` / `window` / `component` / `button` 也接受空格参数：`draw.rect 0 0 8 8 255`。
-- 函数：`fn name p1 p2 { ... }`。
+- 函数：`fn name p1 p2 { ... }`，也接受 `fn name(p1, p2) { ... }`。
+- 条件规则是同一函数的简写，不另设执行机制。`fn abs(x) ? x >= 0 -> x` 降为参数绑定、条件判断和返回。同名规则必须连续出现，参数名一致，按源码顺序判断。先成立的条件返回其结果，后面的条件和结果不再求值。全部不成立且没有默认结果时返回 `0`。`fn abs(x) -> x` 是默认结果，必须写在该函数最后一条。函数体内的 `? cond -> expr` 等于 `when cond { -> expr }`。
+- 旧写法 `fn name params { ... }` 与 `when` / `otherwise` 继续有效。
 - 作用域：顶层名字是全局变量，函数可以读写。函数参数和函数内新赋值的名字是局部变量，并遮蔽同名全局变量。
 - 动态版本的值是动态类型。运行时类型为整数、浮点、字符串、数组、对象。变量可以改类型。
 - 静态版本的值是 64 位整数。`name[i]` 按字节访问。
@@ -82,6 +84,10 @@ break
 -> expr
 return expr
 fn name params { ... }
+fn name(params) { ... }
+fn name params ? cond -> expr
+fn name -> expr
+? cond -> expr
 name(args)
 unified { i: v  e: v  r: v }
 fate on

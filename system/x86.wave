@@ -1,0 +1,340 @@
+# Wave x86 machine operations. Widths are bits. Memory has a base register,
+# an absolute address, or a named PC-relative reference with a signed addend.
+use machine
+rax = 0
+rcx = 1
+rdx = 2
+rbx = 3
+rsp = 4
+rbp = 5
+rsi = 6
+rdi = 7
+r8 = 8
+r9 = 9
+r10 = 10
+r11 = 11
+r12 = 12
+r13 = 13
+r14 = 14
+r15 = 15
+absolute = 16
+pc = 17
+direct = 18
+fn mode bits {
+    when bits != 16 && bits != 32 && bits != 64 { fail("invalid x86 mode") }
+    cpu_bits = bits
+}
+fn value_of bits v {
+    when bits == 8 { e8(v) }
+    when bits == 16 { e16(v) }
+    when bits == 32 { e32(v) }
+    when bits == 64 { e64(v) }
+}
+fn prefix bits reg base {
+    when bits == 16 && cpu_bits != 16 || bits == 32 && cpu_bits == 16 { e8(0x66) }
+    rex = 0x40
+    when bits == 64 { rex = rex + 8 }
+    when reg >= 8 { rex = rex + 4 }
+    when base >= 8 && base < 16 { rex = rex + 1 }
+    when rex != 0x40 {
+        when cpu_bits != 64 { fail("REX in legacy mode") }
+        e8(rex)
+    }
+}
+fn addr_width {
+    ? cpu_bits == 16 -> 2
+    -> 4
+}
+fn disp sym width off rel {
+    when sym == 0 { value_of(width * 8, off) }
+    otherwise { relocate(sym, width, off, rel) }
+}
+fn operand field base off sym tail {
+    address_operand(cpu_bits, field, base, off, sym, tail)
+}
+fn address_operand width field base off sym tail {
+    displacement = 4
+    when width == 16 { displacement = 2 }
+    mid = field % 8 * 8
+    when base == pc {
+        when width != 64 { fail("invalid RIP operand") }
+        e8(mid + 5)
+        relocate(sym, 4, off - tail, 1)
+        -> 0
+    }
+    when base == absolute {
+        when width == 64 {
+            e8(mid + 4)
+            e8(0x25)
+        }
+        when width == 32 { e8(mid + 5) }
+        when width == 16 { e8(mid + 6) }
+        disp(sym, displacement, off, 0)
+        -> 0
+    }
+    b = base % 8
+    when width == 16 {
+        when base != rdi && base != rsi && base != rbx && base != rbp { fail("invalid 16 bit address") }
+        when base == rdi { b = 5 }
+        when base == rsi { b = 4 }
+        when base == rbx { b = 7 }
+        when base == rbp { b = 6 }
+    }
+    m = 0
+    when off != 0 || b == 5 || (width == 16 && b == 6) { m = 1 }
+    when off < (0 - 128) || off >= 128 { m = 2 }
+    e8(m * 64 + mid + b)
+    when b == 4 && width != 16 { e8(0x24) }
+    when m == 1 { e8(off) }
+    when m == 2 { value_of(displacement * 8, off) }
+}
+fn pair field reg { e8(192 + field % 8 * 8 + reg % 8) }
+fn scalar bits op {
+    when bits == 8 { e8(op) }
+    otherwise { e8(op + 1) }
+}
+fn transfer bits dst src {
+    prefix(bits, src, dst)
+    scalar(bits, 0x88)
+    pair(src, dst)
+}
+fn literal bits dst v {
+    prefix(bits, 0, dst)
+    when bits == 8 { e8(0xb0 + dst % 8) }
+    otherwise { e8(0xb8 + dst % 8) }
+    value_of(bits, v)
+}
+fn address bits dst key {
+    prefix(bits, 0, dst)
+    e8(0xb8 + dst % 8)
+    relocate(key, bits / 8, 0, 0)
+}
+fn memory bits op reg base off key {
+    prefix(bits, reg, base)
+    e8(op)
+    operand(reg, base, off, key, 0)
+}
+fn fetch bits dst base off key {
+    when bits == 8 { memory(bits, 0x8a, dst, base, off, key) }
+    otherwise { memory(bits, 0x8b, dst, base, off, key) }
+}
+fn save_to bits src base off key {
+    when bits == 8 { memory(bits, 0x88, src, base, off, key) }
+    otherwise { memory(bits, 0x89, src, base, off, key) }
+}
+fn locate dst base off key { memory(64, 0x8d, dst, base, off, key) }
+fn widen bits dst base off key {
+    prefix(bits, dst, base)
+    e8(0x0f)
+    when bits == 16 { e8(0xb6) }
+    otherwise { e8(0xb7) }
+    when base == direct { pair(dst, off) }
+    otherwise { operand(dst, base, off, key, 0) }
+}
+fn indexed op reg base index scale {
+    when index >= 8 || index == rsp || base % 8 == rbp { fail("unsupported index form") }
+    prefix(64, reg, base)
+    e8(op)
+    e8(reg % 8 * 8 + 4)
+    e8(scale * 64 + index * 8 + base % 8)
+}
+fn memory_imm bits cmp base off key v {
+    prefix(bits, 0, base)
+    size = bits / 8
+    when size > 4 { size = 4 }
+    when cmp == 0 { scalar(bits, 0xc6) }
+    otherwise { scalar(bits, 0x80) }
+    operand(cmp, base, off, key, size)
+    value_of(size * 8, v)
+}
+fn alu bits op dst src {
+    prefix(bits, src, dst)
+    scalar(bits, op)
+    pair(src, dst)
+}
+fn alu_imm bits op dst v {
+    prefix(bits, 0, dst)
+    scalar(bits, 0x80)
+    pair(op, dst)
+    when bits == 64 { e32(v) }
+    otherwise { value_of(bits, v) }
+}
+fn step_reg bits reg dec {
+    prefix(bits, 0, reg)
+    e8(0xff)
+    pair(dec, reg)
+}
+fn shift_left bits reg n {
+    prefix(bits, 0, reg)
+    e8(0xc1)
+    pair(4, reg)
+    e8(n)
+}
+fn stack_reg op reg {
+    when reg >= 8 { e8(0x41) }
+    e8(op + reg % 8)
+}
+fn preserve reg { stack_reg(0x50, reg) }
+fn restore reg { stack_reg(0x58, reg) }
+fn push_value v {
+    when v >= (0 - 128) && v < 128 {
+        e8(0x6a)
+        e8(v)
+    } otherwise {
+        e8(0x68)
+        value_of(addr_width() * 8, v)
+    }
+}
+fn jump_to key {
+    e8(0xe9)
+    relocate(key, addr_width(), 0, 1)
+}
+fn invoke key {
+    e8(0xe8)
+    relocate(key, addr_width(), 0, 1)
+}
+fn branch condition key {
+    e8(0x0f)
+    e8(0x80 + condition)
+    relocate(key, addr_width(), 0, 1)
+}
+fn far_jump width selector key off {
+    prefix(width, 0, 0)
+    e8(0xea)
+    disp(key, width / 8, off, 0)
+    e16(selector)
+}
+fn indirect field reg {
+    prefix(0, 0, reg)
+    e8(0xff)
+    pair(field, reg)
+}
+fn control op cr reg {
+    e8(0x0f)
+    e8(op)
+    pair(cr, reg)
+}
+fn segment op seg reg {
+    e8(op)
+    pair(seg, reg)
+}
+fn descriptor kind off key {
+    e8(0x0f)
+    e8(1)
+    operand(kind, absolute, off, key, 0)
+}
+fn interrupt vector {
+    e8(0xcd)
+    e8(vector)
+}
+fn interrupt_return {
+    e8(0x48)
+    e8(0xcf)
+}
+fn exchange_gs {
+    e8(0x0f)
+    e8(1)
+    e8(0xf8)
+}
+fn return_near { e8(0xc3) }
+fn disable_irqs { e8(0xfa) }
+fn enable_irqs { e8(0xfb) }
+fn halt { e8(0xf4) }
+fn flags_save { e8(0x9c) }
+fn flags_restore { e8(0x9d) }
+fn read_msr { e16(0x320f) }
+fn write_msr { e16(0x300f) }
+fn port_read { e8(0xec) }
+fn port_write { e8(0xee) }
+fn gs_access { e8(0x65) }
+# Address width and operand width are independent. Apply 0x67 only to
+# this memory operation and encode its ModRM using the selected address size.
+fn far_byte direction reg base {
+    when cpu_bits != 16 { fail("far_byte expects real mode") }
+    e8(0x64)
+    e8(0x67)
+    when direction == 0 { e8(0x8a) }
+    otherwise { e8(0x88) }
+    address_operand(32, reg, base, 0, 0, 0)
+}
+fn clear_carry { e8(0xf8) }
+fn set_carry { e8(0xf9) }
+fn load_byte { e8(0xac) }
+fn clear_bytes { e16(0xaaf3) }
+fn clear_words { e16(0xabf3) }
+fn copy_bytes { e16(0xa4f3) }
+fn count_loop key {
+    e8(0xe2)
+    relocate(key, 1, 0, 1)
+}
+fn port_read_at port {
+    e8(0xe4)
+    e8(port)
+}
+fn port_write_at port {
+    e8(0xe6)
+    e8(port)
+}
+fn test_low mask {
+    e8(0xa8)
+    e8(mask)
+}
+
+# Seven-word static native entry. SysV argument seven lives above the return address.
+fn native_entry arg_name arg_image {
+    mark(arg_name)
+    fetch(64, r10, rsp, 8, 0)
+    preserve(rbx)
+    alu_imm(64, 5, rsp, 8)
+    preserve(r10)
+    preserve(r9)
+    preserve(r8)
+    preserve(rcx)
+    preserve(rdx)
+    preserve(rsi)
+    preserve(rdi)
+    locate(rax, pc, 0, arg_image)
+    widen(32, r11, rax, 6, 0)
+    alu(64, 0x0, rax, r11)
+    indirect(2, rax)
+    alu_imm(64, 0, rsp, 64)
+    restore(rbx)
+    return_near()
+}
+
+
+# Public machine operations keep instruction encoding in the compiler.
+ah = 4
+on_carry = 2
+on_zero = 4
+on_nonzero = 5
+on_below_equal = 6
+seg_es = 0
+seg_ss = 2
+seg_ds = 3
+seg_fs = 4
+seg_gs = 5
+fn add_reg bits dst src { alu(bits, 0, dst, src) }
+fn subtract_reg bits dst src { alu(bits, 0x28, dst, src) }
+fn xor_reg bits dst src { alu(bits, 0x30, dst, src) }
+fn test_reg bits dst src { alu(bits, 0x84, dst, src) }
+fn increment_by bits dst amount { alu_imm(bits, 0, dst, amount) }
+fn set_bits bits dst mask { alu_imm(bits, 1, dst, mask) }
+fn retain_bits bits dst mask { alu_imm(bits, 4, dst, mask) }
+fn decrement_by bits dst amount { alu_imm(bits, 5, dst, amount) }
+fn compare bits dst v { alu_imm(bits, 7, dst, v) }
+fn store_value bits base off key v { memory_imm(bits, 0, base, off, key, v) }
+fn compare_at bits base off key v { memory_imm(bits, 7, base, off, key, v) }
+fn load_segment seg reg { segment(0x8e, seg, reg) }
+fn read_segment seg reg { segment(0x8c, seg, reg) }
+fn store_segment seg base off { memory(0, 0x8c, seg, base, off, 0) }
+fn read_control cr reg { control(0x20, cr, reg) }
+fn write_control cr reg { control(0x22, cr, reg) }
+fn load_gdt off key { descriptor(2, off, key) }
+fn load_idt off key { descriptor(3, off, key) }
+fn invoke_reg reg { indirect(2, reg) }
+fn jump_reg reg { indirect(4, reg) }
+fn push_at base off key { memory(0, 0xff, 6, base, off, key) }
+fn add_to bits src base off key { memory(bits, 1, src, base, off, key) }
+fn save_slot reg base index { indexed(0x89, reg, base, index, 3) }
+fn load_slot reg base index { indexed(0x8b, reg, base, index, 3) }

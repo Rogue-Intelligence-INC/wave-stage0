@@ -5,10 +5,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-static char g_names[WAVE_MAX_LOCALS][WAVE_MAX_NAME];
+static char (*g_names)[WAVE_MAX_NAME];
 static int g_ngames;
-static Stmt *g_ons[32];
+static int g_names_cap;
+static Stmt **g_ons;
 static int g_nons;
+static int g_ons_cap;
 
 static Op *new_op(OpKind k) {
     Op *o = xmalloc(sizeof(Op));
@@ -30,22 +32,33 @@ static int has_local(Op *fr, const char *name) {
     return 0;
 }
 
+static void locals_grow(Op *fr) {
+    if (fr->nlocals < fr->locals_cap) return;
+    fr->locals_cap = fr->locals_cap ? fr->locals_cap * 2 : 16;
+    fr->locals = realloc(fr->locals, (size_t)fr->locals_cap * sizeof(*fr->locals));
+    if (!fr->locals) die("out of memory");
+}
+
 static void add_local(Op *fr, const char *name) {
     if (has_local(fr, name)) return;
     if (fr->frame == FR_BOUND && is_global(name)) return;
-    if (fr->nlocals >= WAVE_MAX_LOCALS) die("too many locals");
+    locals_grow(fr);
     strncpy(fr->locals[fr->nlocals++], name, WAVE_MAX_NAME - 1);
 }
 
 static void add_param(Op *fr, const char *name) {
     if (has_local(fr, name)) return;
-    if (fr->nlocals >= WAVE_MAX_LOCALS) die("too many locals");
+    locals_grow(fr);
     strncpy(fr->locals[fr->nlocals++], name, WAVE_MAX_NAME - 1);
 }
 
 static void add_global(const char *name) {
     if (is_global(name)) return;
-    if (g_ngames >= WAVE_MAX_LOCALS) die("too many globals");
+    if (g_ngames >= g_names_cap) {
+        g_names_cap = g_names_cap ? g_names_cap * 2 : 128;
+        g_names = realloc(g_names, (size_t)g_names_cap * sizeof(*g_names));
+        if (!g_names) die("out of memory");
+    }
     strncpy(g_names[g_ngames++], name, WAVE_MAX_NAME - 1);
 }
 
@@ -841,7 +854,12 @@ Op *rewrite_program(Program *P) {
         if (P->items[i]->kind == ST_PIPE && P->items[i]->name[0]) {
             add_global(P->items[i]->name);
         }
-        if (P->items[i]->kind == ST_GUI && g_nons < 32) {
+        if (P->items[i]->kind == ST_GUI) {
+            if (g_nons >= g_ons_cap) {
+                g_ons_cap = g_ons_cap ? g_ons_cap * 2 : 16;
+                g_ons = realloc(g_ons, (size_t)g_ons_cap * sizeof(*g_ons));
+                if (!g_ons) die("out of memory");
+            }
             g_ons[g_nons++] = P->items[i];
         }
     }

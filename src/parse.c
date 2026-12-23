@@ -590,6 +590,77 @@ static double parse_field_val(Lexer *L) {
 
 Stmt *parse_stmt(Lexer *L, Program *P);
 
+static void parse_fn_params(Lexer *L, Stmt *s) {
+    if (L->tok.kind == TK_LPAREN) {
+        lex_next(L);
+        if (L->tok.kind != TK_RPAREN) {
+            for (;;) {
+                if (L->tok.kind != TK_IDENT) die("line %d: expected parameter", L->tok.line);
+                if (s->nparams >= WAVE_MAX_ARGS) die("line %d: too many params", L->tok.line);
+                strncpy(s->params[s->nparams++], L->tok.text, WAVE_MAX_NAME - 1);
+                lex_next(L);
+                if (L->tok.kind == TK_COMMA) {
+                    lex_next(L);
+                    continue;
+                }
+                break;
+            }
+        }
+        expect(L, TK_RPAREN, ")");
+        return;
+    }
+    while (L->tok.kind == TK_IDENT) {
+        if (s->nparams >= WAVE_MAX_ARGS) die("line %d: too many params", L->tok.line);
+        strncpy(s->params[s->nparams++], L->tok.text, WAVE_MAX_NAME - 1);
+        lex_next(L);
+    }
+}
+
+static Stmt *fn_find(Program *P, const char *name) {
+    for (Stmt *f = P->fns; f; f = f->next_fn) {
+        if (strcmp(f->name, name) == 0) return f;
+    }
+    return NULL;
+}
+
+static int same_params(Stmt *a, Stmt *b) {
+    if (a->nparams != b->nparams) return 0;
+    for (int i = 0; i < a->nparams; i++) {
+        if (strcmp(a->params[i], b->params[i]) != 0) return 0;
+    }
+    return 1;
+}
+
+static void fn_add(Stmt *fn, Stmt *s) {
+    fn->body = realloc(fn->body, (size_t)(fn->nbody + 1) * sizeof(Stmt *));
+    if (!fn->body) die("out of memory");
+    fn->body[fn->nbody++] = s;
+}
+
+static Stmt *parse_rule_clause(Lexer *L, int line) {
+    if (L->tok.kind == TK_QUESTION) {
+        lex_next(L);
+        Stmt *w = new_st(ST_WHEN, line);
+        w->a = parse_expr(L);
+        if (L->tok.kind != TK_ARROW) die("line %d: expected ->", L->tok.line);
+        lex_next(L);
+        Stmt *r = new_st(ST_RET, line);
+        r->a = parse_expr(L);
+        w->body = xmalloc(sizeof(Stmt *));
+        w->body[0] = r;
+        w->nbody = 1;
+        return w;
+    }
+    if (L->tok.kind == TK_ARROW) {
+        lex_next(L);
+        Stmt *r = new_st(ST_RET, line);
+        r->a = parse_expr(L);
+        return r;
+    }
+    die("line %d: expected rule", line);
+    return NULL;
+}
+
 static void parse_unified(Lexer *L, Program *P, Stmt *s) {
     lex_next(L);
     skip_nl(L);
@@ -758,15 +829,40 @@ Stmt *parse_stmt(Lexer *L, Program *P) {
         Stmt *s = new_st(ST_FN, line);
         strncpy(s->name, L->tok.text, WAVE_MAX_NAME - 1);
         lex_next(L);
-        while (L->tok.kind == TK_IDENT) {
-            if (s->nparams >= WAVE_MAX_ARGS) die("line %d: too many params", line);
-            strncpy(s->params[s->nparams++], L->tok.text, WAVE_MAX_NAME - 1);
-            lex_next(L);
+        parse_fn_params(L, s);
+        if (L->tok.kind == TK_QUESTION || L->tok.kind == TK_ARROW) {
+            Stmt *clause = parse_rule_clause(L, line);
+            Stmt *old = fn_find(P, s->name);
+            if (old) {
+                if (old->size != 1) die("line %d: function already defined", line);
+                if (!same_params(old, s)) die("line %d: rule parameters differ", line);
+                if (old->nbody && old->body[old->nbody - 1]->kind == ST_RET) {
+                    die("line %d: rule after default result", line);
+                }
+                fn_add(old, clause);
+                free(s);
+                end_stmt(L);
+                return old;
+            }
+            s->size = 1;
+            fn_add(s, clause);
+            s->next_fn = P->fns;
+            P->fns = s;
+            add_stmt(P, s);
+            end_stmt(L);
+            return s;
         }
         s->body = parse_block(L, &s->nbody);
         s->next_fn = P->fns;
         P->fns = s;
         add_stmt(P, s);
+        return s;
+    }
+    if (L->tok.kind == TK_QUESTION) {
+        Stmt *s = parse_rule_clause(L, line);
+        if (s->kind != ST_WHEN) die("line %d: expected ? condition -> result", line);
+        add_stmt(P, s);
+        end_stmt(L);
         return s;
     }
     if (is_kw(L, "when")) {

@@ -207,7 +207,7 @@ static void emit_raw_str(Ctx *C, const char *s, int64_t n) {
     add_ro(C->img, s, (size_t)n + 1);
     C->str_cursor += (size_t)n + 1;
     e8(C, 0x48); e8(C, 0xbe);
-    if (C->nstrs >= 2048) die("too many strings");
+    ctx_need_strs(C);
     C->strs[C->nstrs].at = here(C);
     C->strs[C->nstrs].str_off = off;
     C->nstrs++;
@@ -377,7 +377,7 @@ static void emit_eval(Ctx *C, Op *o) {
                 push_rax(C);
             }
             e8(C, 0xe8);
-            if (C->ncalls >= 8192) die("too many calls");
+            ctx_need_calls(C);
             C->calls[C->ncalls].at = here(C);
             strcpy(C->calls[C->ncalls].name, o->name[3] == 'b' ? ".argbyte" : ".arglen");
             C->ncalls++;
@@ -390,7 +390,7 @@ static void emit_eval(Ctx *C, Op *o) {
             push_rax(C);
         }
         e8(C, 0xe8);
-        if (C->ncalls >= 8192) die("too many calls");
+        ctx_need_calls(C);
         C->calls[C->ncalls].at = here(C);
         strncpy(C->calls[C->ncalls].name, o->name, WAVE_MAX_NAME - 1);
         C->ncalls++;
@@ -426,6 +426,156 @@ static void emit_write_rsi_rdx(Ctx *C) {
 }
 
 static void emit_effect(Ctx *C, Op *o) {
+    const int read_cr0 = strcmp(o->sys, "bare.cr0") == 0;
+    const int read_cr2 = strcmp(o->sys, "bare.cr2") == 0;
+    const int read_cr3 = strcmp(o->sys, "bare.cr3") == 0;
+    const int read_cr4 = strcmp(o->sys, "bare.cr4") == 0;
+    if (read_cr0 || read_cr2 || read_cr3 || read_cr4) {
+        if (!C->native_entry || o->nargs) die("%s requires a static native entry and no arguments", o->sys);
+        e8(C, 0x0f); e8(C, 0x20);
+        e8(C, read_cr0 ? 0xc0 : read_cr2 ? 0xd0 : read_cr3 ? 0xd8 : 0xe0);
+        return;
+    }
+    const int load_cr0 = strcmp(o->sys, "bare.load_cr0") == 0;
+    const int load_cr3 = strcmp(o->sys, "bare.load_cr3") == 0;
+    const int load_cr4 = strcmp(o->sys, "bare.load_cr4") == 0;
+    const int invlpg = strcmp(o->sys, "bare.invlpg") == 0;
+    const int load_idt = strcmp(o->sys, "bare.load_idt") == 0;
+    const int load_gdt = strcmp(o->sys, "bare.load_gdt") == 0;
+    const int load_tr = strcmp(o->sys, "bare.load_tr") == 0;
+    if (load_cr0 || load_cr3 || load_cr4 || invlpg || load_idt || load_gdt || load_tr) {
+        if (!C->native_entry || o->nargs != 1)
+            die("%s requires a static native entry and one argument", o->sys);
+        emit_eval(C, o->args[0]);
+        e8(C, 0x0f);
+        if (load_cr0 || load_cr3 || load_cr4) {
+            e8(C, 0x22); e8(C, load_cr0 ? 0xc0 : load_cr3 ? 0xd8 : 0xe0);
+        } else if (load_tr) {
+            e8(C, 0x00); e8(C, 0xd8);
+        } else {
+            e8(C, 0x01); e8(C, invlpg ? 0x38 : load_gdt ? 0x10 : 0x18);
+        }
+        return;
+    }
+    const int enable_irqs = strcmp(o->sys, "bare.sti") == 0;
+    const int disable_irqs = strcmp(o->sys, "bare.cli") == 0;
+    const int halt = strcmp(o->sys, "bare.hlt") == 0;
+    const int wait_irq = strcmp(o->sys, "bare.wait_irq") == 0;
+    const int pause = strcmp(o->sys, "bare.pause") == 0;
+    if (enable_irqs || disable_irqs || halt || wait_irq || pause) {
+        if (!C->native_entry || o->nargs) die("%s requires a static native entry and no arguments", o->sys);
+        if (enable_irqs || wait_irq) e8(C, 0xfb);
+        if (disable_irqs) e8(C, 0xfa);
+        if (halt || wait_irq) e8(C, 0xf4);
+        if (pause) { e8(C, 0xf3); e8(C, 0x90); }
+        return;
+    }
+    if (strcmp(o->sys, "bare.segments") == 0) {
+        if (!C->native_entry || o->nargs != 2) die("bare.segments needs static native data and code selectors");
+        emit_eval(C, o->args[0]); push_rax(C);
+        emit_eval(C, o->args[1]); e8(C, 0x59);
+        e8(C, 0x8e); e8(C, 0xd9); /* mov ds, cx */
+        e8(C, 0x8e); e8(C, 0xc1); /* mov es, cx */
+        e8(C, 0x8e); e8(C, 0xd1); /* mov ss, cx */
+        push_rax(C);
+        e8(C, 0x48); e8(C, 0x8d); e8(C, 0x05); e32(C, 3);
+        push_rax(C);
+        e8(C, 0x48); e8(C, 0xcb);
+        return;
+    }
+    if (strcmp(o->sys, "bare.shr") == 0) {
+        if (!C->native_entry || o->nargs != 2) die("bare.shr needs static native value and shift");
+        emit_eval(C, o->args[0]); push_rax(C);
+        emit_eval(C, o->args[1]); e8(C, 0x89); e8(C, 0xc1); e8(C, 0x58);
+        e8(C, 0x48); e8(C, 0xd3); e8(C, 0xe8);
+        return;
+    }
+    if (strcmp(o->sys, "bare.cas32") == 0) {
+        if (!C->native_entry || o->nargs != 3) die("bare.cas32 needs static native address, expected and desired values");
+        emit_eval(C, o->args[0]); push_rax(C);
+        emit_eval(C, o->args[1]); push_rax(C);
+        emit_eval(C, o->args[2]);
+        e8(C, 0x89); e8(C, 0xc1); e8(C, 0x58); e8(C, 0x5a);
+        e8(C, 0xf0); e8(C, 0x0f); e8(C, 0xb1); e8(C, 0x0a);
+        e8(C, 0x0f); e8(C, 0x94); e8(C, 0xc0);
+        e8(C, 0x0f); e8(C, 0xb6); e8(C, 0xc0);
+        return;
+    }
+    if (strcmp(o->sys, "bare.wrmsr") == 0) {
+        if (!C->native_entry || o->nargs != 2)
+            die("bare.wrmsr requires a static native entry, a register and a value");
+        emit_eval(C, o->args[0]);
+        push_rax(C);
+        emit_eval(C, o->args[1]);
+        e8(C, 0x59); /* pop rcx */
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0xc2);
+        e8(C, 0x48); e8(C, 0xc1); e8(C, 0xea); e8(C, 32);
+        e8(C, 0x0f); e8(C, 0x30);
+        return;
+    }
+    if (strcmp(o->sys, "bare.rdmsr") == 0) {
+        if (!C->native_entry || o->nargs != 1)
+            die("bare.rdmsr requires a static native entry and a register");
+        emit_eval(C, o->args[0]);
+        e8(C, 0x89); e8(C, 0xc1);
+        e8(C, 0x0f); e8(C, 0x32);
+        e8(C, 0x48); e8(C, 0xc1); e8(C, 0xe2); e8(C, 32);
+        e8(C, 0x48); e8(C, 0x09); e8(C, 0xd0);
+        return;
+    }
+    if (strcmp(o->sys, "bare.call") == 0) {
+        if (!C->native_entry || o->nargs < 1 || o->nargs > 5)
+            die("bare.call requires a static native entry, a target and at most four arguments");
+        for (int i = 0; i < o->nargs; i++) {
+            emit_eval(C, o->args[i]);
+            push_rax(C);
+        }
+        if (o->nargs > 4) e8(C, 0x59);
+        if (o->nargs > 3) e8(C, 0x5a);
+        if (o->nargs > 2) e8(C, 0x5e);
+        if (o->nargs > 1) e8(C, 0x5f);
+        e8(C, 0x41); e8(C, 0x5b); /* pop r11 */
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0xe3);
+        e8(C, 0x48); e8(C, 0x83); e8(C, 0xe4); e8(C, 0xf0);
+        e8(C, 0x48); e8(C, 0x83); e8(C, 0xec); e8(C, 0x10);
+        e8(C, 0x48); e8(C, 0x89); e8(C, 0x1c); e8(C, 0x24);
+        e8(C, 0x41); e8(C, 0xff); e8(C, 0xd3);
+        e8(C, 0x48); e8(C, 0x8b); e8(C, 0x24); e8(C, 0x24);
+        return;
+    }
+    if (strcmp(o->sys, "bare.tsc") == 0) {
+        if (!C->native_entry || o->nargs) die("bare.tsc requires a static native entry and no arguments");
+        e8(C, 0x0f); e8(C, 0x31); /* rdtsc */
+        e8(C, 0x48); e8(C, 0xc1); e8(C, 0xe2); e8(C, 32);
+        e8(C, 0x48); e8(C, 0x09); e8(C, 0xd0);
+        return;
+    }
+    const int read8 = strcmp(o->sys, "bare.in8") == 0;
+    const int read16 = strcmp(o->sys, "bare.in16") == 0;
+    const int read32 = strcmp(o->sys, "bare.in32") == 0;
+    const int write8 = strcmp(o->sys, "bare.out8") == 0;
+    const int write16 = strcmp(o->sys, "bare.out16") == 0;
+    const int write32 = strcmp(o->sys, "bare.out32") == 0;
+    if (read8 || read16 || read32 || write8 || write16 || write32) {
+        const int port_read = read8 || read16 || read32;
+        if (!C->native_entry || o->nargs != (port_read ? 1 : 2))
+            die("%s requires a static native entry and a port%s", o->sys, port_read ? "" : " and value");
+        emit_eval(C, o->args[0]);
+        if (port_read) {
+            e8(C, 0x89); e8(C, 0xc2); /* mov edx, eax */
+            if (read16) e8(C, 0x66);
+            e8(C, read8 ? 0xec : 0xed);
+            if (!read32) { e8(C, 0x0f); e8(C, read16 ? 0xb7 : 0xb6); e8(C, 0xc0); }
+        } else {
+            push_rax(C);
+            emit_eval(C, o->args[1]);
+            e8(C, 0x5a); /* pop rdx */
+            if (write16) e8(C, 0x66);
+            e8(C, write8 ? 0xee : 0xef);
+            e8(C, 0x31); e8(C, 0xc0);
+        }
+        return;
+    }
     if (emit_gpu_effect(C, o, 0, emit_eval)) return;
     if (emit_fate_effect(C, o, 0, emit_eval)) return;
     if (emit_tile_effect(C, o, 0, emit_eval)) return;
@@ -448,7 +598,7 @@ static void emit_effect(Ctx *C, Op *o) {
     if (strcmp(o->sys, "outnum") == 0) {
         emit_eval(C, o->a);
         e8(C, 0xe8);
-        if (C->ncalls >= 8192) die("too many calls");
+        ctx_need_calls(C);
         C->calls[C->ncalls].at = here(C);
         strcpy(C->calls[C->ncalls].name, ".out_i64");
         C->ncalls++;
@@ -763,14 +913,14 @@ static void emit_node(Ctx *C, Op *o) {
         if (o->leave == LV_RET) {
             emit_eval(C, o->a);
             e8(C, 0xe9);
-            if (C->nret >= 64) die("too many returns");
+            ctx_need_ret(C);
             C->ret_fix[C->nret++] = here(C);
             e32(C, 0);
         } else {
             if (C->loop_depth <= 0) die("break outside loop");
             e8(C, 0xe9);
             int d = C->loop_depth - 1;
-            if (C->nloop_fix[d] >= 64) die("too many breaks");
+            ctx_loop_break(C, d);
             C->loop_fix[d][C->nloop_fix[d]++] = here(C);
             e32(C, 0);
         }
@@ -799,9 +949,8 @@ static void emit_node(Ctx *C, Op *o) {
             if (C->img->dense) {
                 while (here(C) % 16) e8(C, 0x90);
             }
-            if (C->loop_depth >= 32) die("loop nest too deep");
+            ctx_loop_enter(C);
             int d = C->loop_depth++;
-            C->nloop_fix[d] = 0;
             size_t start = here(C);
             emit_node(C, o->a);
             e8(C, 0xe9);
@@ -953,16 +1102,17 @@ static int64_t scan_bufs(Op *o) {
     return n;
 }
 
-void derive_x86_64_static(Op *root, Field field, Image *img) {
+void derive_x86_64_static(Op *root, Field field, Image *img, const char *native_entry) {
     check_static(root);
     memset(img, 0, sizeof(*img));
     img->field = field;
-    img->dense = field.i > 0.7;
+    img->dense = field.i > FATE_DENSE_I;
     img->fate = 0;
 
     Ctx C;
     memset(&C, 0, sizeof(C));
     C.img = img;
+    C.native_entry = native_entry != NULL;
     C.buf_bump = WAVE_OS_RESERVE + scan_bufs(root);
     if (C.buf_bump > (int64_t)WAVE_MEM_SIZE) die("linear memory overflow");
     C.heap_base = (C.buf_bump + 15) & ~15;
@@ -970,11 +1120,13 @@ void derive_x86_64_static(Op *root, Field field, Image *img) {
     if (C.heap_base >= 0xCF000) die("linear memory overflow");
     C.buf_bump = WAVE_OS_RESERVE;
 
-    emit_pack_argv(&C);
-    emit_gpu_boot(&C, field);
-    emit_fate_boot(&C, field);
-    emit_tile_boot(&C, field);
-    emit_lang_boot(&C);
+    if (!native_entry) {
+        emit_pack_argv(&C);
+        emit_gpu_boot(&C, field);
+        emit_fate_boot(&C, field);
+        emit_tile_boot(&C, field);
+        emit_lang_boot(&C);
+    }
     e8(&C, 0xe9);
     size_t jmp_prog = here(&C);
     e32(&C, 0);
@@ -991,8 +1143,9 @@ void derive_x86_64_static(Op *root, Field field, Image *img) {
     C.prog = mainfr;
     for (int i = 0; i < fns->nlist; i++) {
         Op *fn = fns->list[i];
-        if (C.nfns >= 512) die("too many functions");
+        ctx_need_fns(&C);
         C.fn_off[C.nfns] = here(&C);
+        if (native_entry && strcmp(native_entry, fn->name) == 0) img->entry_offset = here(&C);
         strncpy(C.fn_name[C.nfns], fn->name, WAVE_MAX_NAME - 1);
         C.nfns++;
         C.frame = fn;
@@ -1005,6 +1158,7 @@ void derive_x86_64_static(Op *root, Field field, Image *img) {
         }
         emit_epilogue(&C);
     }
+    if (native_entry && !img->entry_offset) die("unknown native entry %s", native_entry);
 
     size_t prog = here(&C);
     patch32(&C, jmp_prog, (uint32_t)(prog - (jmp_prog + 4)));
@@ -1047,6 +1201,7 @@ void derive_x86_64_static(Op *root, Field field, Image *img) {
     }
 
     for (int i = 0; i < C.nstrs; i++) {
+        if (native_entry) die("--native-entry cannot relocate string literals");
         uint64_t addr = WAVE_CODE_BASE + img->n + C.strs[i].str_off;
         size_t at = C.strs[i].at;
         for (int b = 0; b < 8; b++) img->code[at + b] = (uint8_t)(addr >> (8 * b));

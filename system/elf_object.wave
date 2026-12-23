@@ -1,0 +1,164 @@
+# Optional ELF64 ET_REL view of the same Wave image and relocation records.
+# Initialized text and data stay contiguous. BSS has no file payload.
+use machine
+buf elf_row 64
+fn empty_row {
+    i = 0
+    loop {
+        ? i >= 64 -> 0
+        poke64(elf_row + i, 0)
+        i = i + 8
+    }
+}
+fn elf_section fd name_at kind flags off size link info {
+    empty_row()
+    poke32(elf_row, name_at)
+    poke32(elf_row + 4, kind)
+    poke64(elf_row + 8, flags)
+    poke64(elf_row + 24, off)
+    poke64(elf_row + 32, size)
+    poke32(elf_row + 40, link)
+    poke32(elf_row + 44, info)
+    alignment = 8
+    when kind == 3 { alignment = 1 }
+    when kind == 8 || flags == 6 { alignment = 16 }
+    poke64(elf_row + 48, alignment)
+    when kind == 2 || kind == 4 { poke64(elf_row + 56, 24) }
+    send_bytes(fd, elf_row, 64)
+}
+fn elf_relocation width relative {
+    when relative != 0 {
+        ? width == 4 -> 2
+        ? width == 2 -> 13
+        ? width == 1 -> 15
+    } otherwise {
+        ? width == 8 -> 1
+        ? width == 4 -> 10
+        ? width == 2 -> 12
+        ? width == 1 -> 14
+    }
+    fail("unsupported ELF relocation")
+}
+fn write_relas fd first last {
+    i = 0
+    loop {
+        ? i >= fix_n -> 0
+        f = fixups + i * 32
+        at = peek32(f + 8)
+        when at >= first && at < last {
+            width = peek32(f + 12)
+            rel = peek64(f + 24)
+            index = (peek64(f) - symbols) / 16 + 1
+            poke64(elf_row, at - first)
+            poke32(elf_row + 8, elf_relocation(width, rel))
+            poke32(elf_row + 12, index)
+            poke64(elf_row + 16, peek64(f + 16) - rel * width)
+            send_bytes(fd, elf_row, 24)
+        }
+        i = i + 1
+    }
+}
+fn elf_string fd s {
+    empty_row()
+    i = 0
+    loop {
+        when i == len(s) { break }
+        elf_row[i] = s[i]
+        i = i + 1
+    }
+    send_bytes(fd, elf_row, i + 1)
+}
+fn write_object path data_at {
+    data_off = data_at - origin
+    when data_off < 0 || data_off > zero_base || zero_base % 16 != 0 { fail("ELF section layout") }
+    # The section names share the symbol string table. First user name follows .strtab.
+    names_start = 1 + 6 + 6 + 5 + 11 + 11 + 8 + 8
+    strings_size = names_start
+    i = 0
+    loop {
+        when i >= sym_n { break }
+        strings_size = strings_size + 1 + peek32(peek64(symbols + i * 16))
+        i = i + 1
+    }
+    text_relas = 0
+    i = 0
+    loop {
+        when i >= fix_n { break }
+        when peek32(fixups + i * 32 + 8) < data_off { text_relas = text_relas + 24 }
+        i = i + 1
+    }
+    start_at = 64 + 8 * 64
+    reloc_off = start_at + zero_base
+    symbols_off = reloc_off + fix_n * 24
+    sym_bytes = (sym_n + 1) * 24
+    fd = file_open(path, 577)
+    empty_row()
+    poke32(elf_row, 0x464c457f)
+    poke32(elf_row + 4, 0x010102)
+    poke32(elf_row + 16, 0x3e0001)
+    poke32(elf_row + 20, 1)
+    poke64(elf_row + 40, 64)
+    elf_row[52] = 64
+    elf_row[58] = 64
+    elf_row[60] = 8
+    elf_row[62] = 7
+    send_bytes(fd, elf_row, 64)
+    empty_row()
+    send_bytes(fd, elf_row, 64)
+    elf_section(fd, 1, 1, 6, start_at, data_off, 0, 0)
+    elf_section(fd, 7, 1, 3, start_at + data_off, zero_base - data_off, 0, 0)
+    elf_section(fd, 13, 8, 3, reloc_off, code_n - zero_base, 0, 0)
+    elf_section(fd, 18, 4, 64, reloc_off, text_relas, 6, 1)
+    elf_section(fd, 29, 4, 64, reloc_off + text_relas, fix_n * 24 - text_relas, 6, 2)
+    elf_section(fd, 40, 2, 0, symbols_off, sym_bytes, 7, 1)
+    elf_section(fd, 48, 3, 0, symbols_off + sym_bytes, strings_size, 0, 0)
+    send_bytes(fd, code, zero_base)
+    write_relas(fd, 0, data_off)
+    write_relas(fd, data_off, zero_base)
+    empty_row()
+    send_bytes(fd, elf_row, 24)
+    i = 0
+    off = names_start
+    loop {
+        when i >= sym_n { break }
+        slot = symbols + 16 * i
+        v = resolved(slot)
+        section_id = 65521
+        when v >= origin && v <= position() {
+            section_id = 1
+            v = v - origin
+            when v >= zero_base {
+                section_id = 3
+                v = v - zero_base
+            } otherwise {
+                when v >= data_off {
+                    section_id = 2
+                    v = v - data_off
+                }
+            }
+        }
+        poke32(elf_row, off)
+        poke32(elf_row + 4, 16 + section_id * 65536)
+        poke64(elf_row + 8, v)
+        send_bytes(fd, elf_row, 24)
+        off = off + peek32(peek64(slot)) + 1
+        i = i + 1
+    }
+    elf_string(fd, "")
+    elf_string(fd, ".text")
+    elf_string(fd, ".data")
+    elf_string(fd, ".bss")
+    elf_string(fd, ".rela.text")
+    elf_string(fd, ".rela.data")
+    elf_string(fd, ".symtab")
+    elf_string(fd, ".strtab")
+    i = 0
+    loop {
+        when i >= sym_n { break }
+        key = peek64(symbols + i * 16)
+        send_bytes(fd, key + 4, peek32(key))
+        send_bytes(fd, elf_row + 63, 1)
+        i = i + 1
+    }
+    syscall.close(fd)
+}

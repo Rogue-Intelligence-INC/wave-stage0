@@ -43,6 +43,17 @@ wave0.exe program.wave --static -o out/program.wave
 wave0.exe program.wave --dynamic --elf -o out/program.elf
 ```
 
+静态 Wave 模块可通过 `--static --native-entry function` 指定一个供机器代码调用的函数入口。入口偏移写入 Wave 头，调用方按静态 Wave 调用约定从右到左压入 64 位参数并从 RAX 取回结果。调用方保存 RBX。此模式跳过程序启动初始化，线性内存和运行环境由嵌入方提供。它生成供嵌入的模块，字符串字面量需要普通装载模式。
+
+静态机器入口还可使用 `bare.in8(port)`、`bare.in16(port)`、`bare.in32(port)`、`bare.out8(port, value)`、`bare.out16(port, value)`、`bare.out32(port, value)` 和 `bare.tsc()`。这些原语直接生成 x86-64 端口与计时指令，由调用方提供相应的处理器权限。
+
+页表和中断初始化可使用 `bare.cr3()`、`bare.load_cr3(root)`、`bare.invlpg(address)`、`bare.load_idt(descriptor)`、`bare.rdmsr(register)` 和 `bare.wrmsr(register, value)`。静态机器入口中的 `bare.call(target, ...)` 可按 x86-64 SysV 约定调用由机器层提供的可信地址，最多传入四个参数。
+
+### 用 Wave 生成机器入口
+
+[机器映像接口](docs/MACHINE.md) 由 Wave 自身实现，直接生成 x86 引导、内核、符号表和 ELF64 可重定位对象。Val-OS 的 `bare/image.wave` 使用这套接口组织原有的静态原生模块。
+
+
 ```wave
 out "Hello from Wave!\n"
 
@@ -118,9 +129,10 @@ wave0.exe wavec.wave -o out/boot_c0.wave
 ./wave out/boot_b1.wave wavec.wave out/boot_b2.wave
 ```
 
-已验证 `out/boot_b1.wave` 与 `out/boot_b2.wave` 字节完全相同：
-- 大小：**53,524 字节**
-- SHA256：`1ABF762921E9F70A48FD169782F181C98ACD56A726275E88F348F1578B251535`
+已验证 `out/boot_b1.wave` 与 `out/boot_b2.wave` 字节完全相同（2026-12-22，种子改为动态表结构、Loader 修复守护进程拉起等待后重跑）：
+- 大小：**57,121 字节**
+- SHA256：`d3bb6f037a0c6dc4a9c58fd72bf49ab229dc5814c94da8438d1a20d315ee7c33`
+- 历史值（2026-12-20）：53,524 字节，`1ABF7629…5351`
 
 ## 当前范围与后续路线
 

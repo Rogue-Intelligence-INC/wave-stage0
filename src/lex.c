@@ -167,6 +167,7 @@ void lex_next(Lexer *L) {
     case ',': t->kind = TK_COMMA; return;
     case ':': t->kind = TK_COLON; return;
     case '.': t->kind = TK_DOT; return;
+    case '?': t->kind = TK_QUESTION; return;
     case '-':
         if (peekc(L) == '>') {
             getc_(L);

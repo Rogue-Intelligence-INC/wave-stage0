@@ -179,6 +179,16 @@ int emit_lang_effect(Ctx *C, Op *o, int dyn, GpuEvalFn eval) {
         else store_slot_imm(C, LANG_ARG0 + i * 16 + 8, 0);
     }
     call_lang(C);
+    /* Ring 3 cannot call a kernel lang helper. Ticks still live in the time slot. */
+    if (op == LANG_OP_BRIDGE_TICKS) {
+        load_slot_rax(C, LANG_SLOT_DISPATCH);
+        e8(C, 0x48); e8(C, 0x85); e8(C, 0xc0);
+        e8(C, 0x0f); e8(C, 0x85); size_t have = here(C); e32(C, 0);
+        e8(C, 0x8b); e8(C, 0x04); e8(C, 0x25); e32(C, 0x603000);
+        store_slot_rax(C, LANG_SLOT_RESULT);
+        store_slot_imm(C, LANG_SLOT_RTAG, 0);
+        patch32(C, have, (uint32_t)(here(C) - (have + 4)));
+    }
     load_slot_rax(C, LANG_SLOT_RESULT);
     if (dyn) load_slot_rdx(C, LANG_SLOT_RTAG);
     return 1;

@@ -34,6 +34,11 @@ break
 -> expr
 return expr
 fn name params { ... }
+fn name(params) { ... }
+fn name params ? cond -> expr
+fn name(params) ? cond -> expr
+fn name params -> expr
+? cond -> expr
 name(args)
 obj.method(args)
 unified { i: v  e: v  r: v }
@@ -114,6 +119,15 @@ button btn_ok "OK" 2 2 12 8 0x2ECC71
 -> n + 1
 return n + 1
 ```
+
+条件规则降成同样的返回：
+
+```wave
+fn abs(x) ? x >= 0 -> x
+fn abs(x) ? x < 0 -> -x
+```
+
+同名规则按顺序匹配。没有匹配且没有默认结果时返回 `0`。
 
 语句中间：
 

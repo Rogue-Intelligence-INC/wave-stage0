@@ -12,7 +12,6 @@
 #define WAVE_FILE_HDR   16
 #define WAVE_FILE_VER   4
 #define WAVE_MAX_NAME   64
-#define WAVE_MAX_LOCALS 128
 #define WAVE_MAX_ARGS   8
 #define WAVE_MAX_ITEMS  64
 
@@ -33,7 +32,7 @@ typedef enum {
     TK_AND, TK_OR,
     TK_LPAREN, TK_RPAREN, TK_LBRACK, TK_RBRACK,
     TK_LBRACE, TK_RBRACE, TK_COMMA, TK_COLON, TK_ARROW,
-    TK_DOT
+    TK_DOT, TK_QUESTION
 } TokKind;
 
 typedef struct {
@@ -141,7 +140,8 @@ struct Op {
     int nlist;
     Op *args[WAVE_MAX_ARGS];
     int nargs;
-    char locals[WAVE_MAX_LOCALS][WAVE_MAX_NAME];
+    char (*locals)[WAVE_MAX_NAME];
+    int locals_cap;
     int nlocals;
     char params[WAVE_MAX_ARGS][WAVE_MAX_NAME];
     int nparams;
@@ -153,6 +153,7 @@ typedef struct {
     size_t n, cap;
     uint8_t *ro;
     size_t nro, rocap;
+    size_t entry_offset;
     Field field;
     int dense;
     int fate;
@@ -168,7 +169,7 @@ void lex_next(Lexer *L);
 Program *parse_program(Lexer *L);
 Op *rewrite_program(Program *P);
 void derive_x86_64(Op *root, Field field, Image *img);
-void derive_x86_64_static(Op *root, Field field, Image *img);
+void derive_x86_64_static(Op *root, Field field, Image *img, const char *native_entry);
 
 int emit_elf(const char *path, const Image *img);
 int emit_pe(const char *path, const Image *img);

@@ -1,0 +1,22 @@
+fn abs(x) ? x >= 0 -> x
+fn abs(x) ? x < 0 -> -x
+fn sign(x) ? x > 0 -> 1
+fn sign(x) ? x < 0 -> -1
+fn sign(x) -> 0
+fn pick x {
+    ? x == 2 -> 20
+    -> 0
+}
+when abs(-7) == 7 {
+    when abs(4) == 4 {
+        when sign(-3) == -1 {
+            when sign(0) == 0 {
+                when sign(5) == 1 {
+                    when pick(2) == 20 {
+                        out "rule ok\n"
+                    }
+                }
+            }
+        }
+    }
+}

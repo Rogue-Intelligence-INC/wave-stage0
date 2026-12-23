@@ -48,7 +48,8 @@ typedef struct {
     uint64_t mem_off;
 } StrPoolEnt;
 
-static StrPoolEnt g_spool[2048];
+static StrPoolEnt *g_spool;
+static int g_spool_cap;
 static int g_nspool;
 static uint64_t g_spool_base;
 static uint64_t g_spool_cur;
@@ -58,7 +59,11 @@ static uint64_t spool_intern(const char *s, size_t len) {
         if (g_spool[i].len == len && memcmp(g_spool[i].str, s, len) == 0)
             return g_spool[i].mem_off;
     }
-    if (g_nspool >= 2048) die("too many string literals");
+    if (g_nspool >= g_spool_cap) {
+        g_spool_cap = g_spool_cap ? g_spool_cap * 2 : 1024;
+        g_spool = realloc(g_spool, (size_t)g_spool_cap * sizeof(*g_spool));
+        if (!g_spool) die("out of memory");
+    }
     uint64_t off = g_spool_cur;
     uint64_t sz = (8 + len + 1 + 7) & ~7ull;
     if (off + sz >= 0xCF000ull) die("linear memory overflow");
@@ -357,7 +362,7 @@ static void emit_eval(Ctx *C, Op *o) {
             add_ro(C->img, o->str, (size_t)o->ival + 1);
             C->str_cursor += (size_t)o->ival + 1;
             e8(C, 0x48); e8(C, 0xbe); /* mov rsi, imm */
-            if (C->nstrs >= 2048) die("too many strings");
+            ctx_need_strs(C);
             C->strs[C->nstrs].at = here(C);
             C->strs[C->nstrs].str_off = off;
             C->nstrs++;
@@ -555,7 +560,7 @@ static void emit_eval(Ctx *C, Op *o) {
                 push_rax(C);
             }
             e8(C, 0xe8);
-            if (C->ncalls >= 8192) die("too many calls");
+            ctx_need_calls(C);
             C->calls[C->ncalls].at = here(C);
             strcpy(C->calls[C->ncalls].name, o->name[3] == 'b' ? ".argbyte" : ".arglen");
             C->ncalls++;
@@ -569,7 +574,7 @@ static void emit_eval(Ctx *C, Op *o) {
             push_val(C);
         }
         e8(C, 0xe8);
-        if (C->ncalls >= 8192) die("too many calls");
+        ctx_need_calls(C);
         C->calls[C->ncalls].at = here(C);
         strncpy(C->calls[C->ncalls].name, o->name, WAVE_MAX_NAME - 1);
         C->ncalls++;
@@ -672,7 +677,15 @@ static void emit_effect(Ctx *C, Op *o) {
     if (strcmp(o->sys, "write") == 0 || strcmp(o->sys, "read") == 0) {
         if (o->nargs < 3) die("syscall.%s needs 3 args", o->sys);
         emit_eval(C, o->args[0]); unbox_rax(C); push_rax(C);
-        emit_eval(C, o->args[1]); unbox_rax(C); push_rax(C);
+        emit_eval(C, o->args[1]);
+        e8(C, 0x48); e8(C, 0x83); e8(C, 0xfa); e8(C, TY_STR);
+        e8(C, 0x0f); e8(C, 0x85); size_t notstr = here(C); e32(C, 0);
+        e8(C, 0x48); e8(C, 0x83); e8(C, 0xc0); e8(C, 0x08); /* string bytes follow the length */
+        e8(C, 0xe9); size_t bufdone = here(C); e32(C, 0);
+        patch32(C, notstr, (uint32_t)(here(C) - (notstr + 4)));
+        unbox_rax(C);
+        patch32(C, bufdone, (uint32_t)(here(C) - (bufdone + 4)));
+        push_rax(C);
         emit_eval(C, o->args[2]); unbox_rax(C);
         e8(C, 0x48); e8(C, 0x89); e8(C, 0xc2); /* mov rdx, rax count */
         e8(C, 0x5e);                           /* pop rsi offset */
@@ -998,14 +1011,14 @@ static void emit_node(Ctx *C, Op *o) {
         if (o->leave == LV_RET) {
             emit_eval(C, o->a);
             e8(C, 0xe9);
-            if (C->nret >= 64) die("too many returns");
+            ctx_need_ret(C);
             C->ret_fix[C->nret++] = here(C);
             e32(C, 0);
         } else {
             if (C->loop_depth <= 0) die("break outside loop");
             e8(C, 0xe9);
             int d = C->loop_depth - 1;
-            if (C->nloop_fix[d] >= 64) die("too many breaks");
+            ctx_loop_break(C, d);
             C->loop_fix[d][C->nloop_fix[d]++] = here(C);
             e32(C, 0);
         }
@@ -1032,9 +1045,8 @@ static void emit_node(Ctx *C, Op *o) {
             return;
         }
         if (o->frame == FR_LOOP) {
-            if (C->loop_depth >= 32) die("loop nest too deep");
+            ctx_loop_enter(C);
             int d = C->loop_depth++;
-            C->nloop_fix[d] = 0;
             size_t start = here(C);
             if (C->img->fate) {
                 int leaf = !op_has_loop(o->a);
@@ -1237,7 +1249,7 @@ static int64_t scan_bufs(Op *o) {
 void derive_x86_64(Op *root, Field field, Image *img) {
     memset(img, 0, sizeof(*img));
     img->field = field;
-    img->dense = field.i > 0.7;
+    img->dense = field.i > FATE_DENSE_I;
     img->fate = 1;
 
     Ctx C;
@@ -1275,7 +1287,7 @@ void derive_x86_64(Op *root, Field field, Image *img) {
     emit_pack_argv(&C);
     if (spool_bytes > 0) {
         e8(&C, 0x48); e8(&C, 0xbe); /* mov rsi, imm64 */
-        if (C.nstrs >= 2048) die("too many strings");
+        ctx_need_strs(&C);
         C.strs[C.nstrs].at = here(&C);
         C.strs[C.nstrs].str_off = spool_ro_off;
         C.nstrs++;
@@ -1304,7 +1316,7 @@ void derive_x86_64(Op *root, Field field, Image *img) {
     C.prog = mainfr;
     for (int i = 0; i < fns->nlist; i++) {
         Op *fn = fns->list[i];
-        if (C.nfns >= 512) die("too many functions");
+        ctx_need_fns(&C);
         C.fn_off[C.nfns] = here(&C);
         strncpy(C.fn_name[C.nfns], fn->name, WAVE_MAX_NAME - 1);
         C.nfns++;

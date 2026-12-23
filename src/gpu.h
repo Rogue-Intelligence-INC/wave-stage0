@@ -31,6 +31,11 @@
 #define GPU_SLOT_CAPS     0xC8
 #define GPU_SLOT_GLREADY  0xD0
 #define GPU_SLOT_FWUSED   0xD8
+#define GPU_SLOT_TIME_US  0xE0
+#define GPU_SLOT_BRIDGE_US 0xE8
+
+#define GPU_DISPATCH_SYSCALL 2
+#define GPU_SYSCALL_NR 0x1000
 
 #define GPU_OP_RULE 1
 #define GPU_OP_ADD  2

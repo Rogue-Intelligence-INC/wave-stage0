@@ -3,23 +3,35 @@
 
 #include "wave.h"
 
+#include <stdlib.h>
+
+#define FATE_DENSE_I 0.7
+
 typedef struct { size_t at; char name[WAVE_MAX_NAME]; } Fixup;
 typedef struct { size_t at; size_t str_off; } StrFix;
 
 typedef struct {
     Image *img;
+    int native_entry;
     Op *frame;
     int loop_depth;
-    size_t loop_fix[32][64];
-    int nloop_fix[32];
-    size_t ret_fix[64];
+    size_t **loop_fix;
+    int *loop_fix_cap;
+    int *nloop_fix;
+    int loop_rows;
+    int loop_rows_cap;
+    size_t *ret_fix;
+    int ret_cap;
     int nret;
-    size_t fn_off[512];
-    char fn_name[512][WAVE_MAX_NAME];
+    size_t *fn_off;
+    char (*fn_name)[WAVE_MAX_NAME];
+    int fn_cap;
     int nfns;
-    Fixup calls[8192];
+    Fixup *calls;
+    int calls_cap;
     int ncalls;
-    StrFix strs[2048];
+    StrFix *strs;
+    int strs_cap;
     int nstrs;
     size_t str_cursor;
     int64_t buf_bump;
@@ -30,6 +42,58 @@ typedef struct {
     size_t rt_empty_arr, rt_empty_obj, rt_len;
     Op *prog;
 } Ctx;
+
+static inline void ctx_need_fns(Ctx *C) {
+    if (C->nfns < C->fn_cap) return;
+    C->fn_cap = C->fn_cap ? C->fn_cap * 2 : 256;
+    C->fn_off = realloc(C->fn_off, (size_t)C->fn_cap * sizeof(*C->fn_off));
+    C->fn_name = realloc(C->fn_name, (size_t)C->fn_cap * sizeof(*C->fn_name));
+    if (!C->fn_off || !C->fn_name) die("out of memory");
+}
+static inline void ctx_need_calls(Ctx *C) {
+    if (C->ncalls < C->calls_cap) return;
+    C->calls_cap = C->calls_cap ? C->calls_cap * 2 : 1024;
+    C->calls = realloc(C->calls, (size_t)C->calls_cap * sizeof(*C->calls));
+    if (!C->calls) die("out of memory");
+}
+static inline void ctx_need_strs(Ctx *C) {
+    if (C->nstrs < C->strs_cap) return;
+    C->strs_cap = C->strs_cap ? C->strs_cap * 2 : 512;
+    C->strs = realloc(C->strs, (size_t)C->strs_cap * sizeof(*C->strs));
+    if (!C->strs) die("out of memory");
+}
+static inline void ctx_need_ret(Ctx *C) {
+    if (C->nret < C->ret_cap) return;
+    C->ret_cap = C->ret_cap ? C->ret_cap * 2 : 64;
+    C->ret_fix = realloc(C->ret_fix, (size_t)C->ret_cap * sizeof(*C->ret_fix));
+    if (!C->ret_fix) die("out of memory");
+}
+static inline void ctx_loop_enter(Ctx *C) {
+    int d = C->loop_depth;
+    if (d >= C->loop_rows_cap) {
+        int nc = C->loop_rows_cap ? C->loop_rows_cap * 2 : 8;
+        while (d >= nc) nc *= 2;
+        C->loop_fix = realloc(C->loop_fix, (size_t)nc * sizeof(*C->loop_fix));
+        C->loop_fix_cap = realloc(C->loop_fix_cap, (size_t)nc * sizeof(*C->loop_fix_cap));
+        C->nloop_fix = realloc(C->nloop_fix, (size_t)nc * sizeof(*C->nloop_fix));
+        if (!C->loop_fix || !C->loop_fix_cap || !C->nloop_fix) die("out of memory");
+        for (int i = C->loop_rows_cap; i < nc; i++) {
+            C->loop_fix[i] = NULL;
+            C->loop_fix_cap[i] = 0;
+            C->nloop_fix[i] = 0;
+        }
+        C->loop_rows_cap = nc;
+    }
+    if (d >= C->loop_rows) C->loop_rows = d + 1;
+    C->nloop_fix[d] = 0;
+}
+static inline void ctx_loop_break(Ctx *C, int d) {
+    if (C->nloop_fix[d] >= C->loop_fix_cap[d]) {
+        C->loop_fix_cap[d] = C->loop_fix_cap[d] ? C->loop_fix_cap[d] * 2 : 32;
+        C->loop_fix[d] = realloc(C->loop_fix[d], (size_t)C->loop_fix_cap[d] * sizeof(*C->loop_fix[d]));
+        if (!C->loop_fix[d]) die("out of memory");
+    }
+}
 
 void grow(Image *m, size_t need);
 void e8(Ctx *C, uint8_t b);
