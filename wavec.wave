@@ -1,7 +1,7 @@
 # wavec.wave — Wave self-host compiler
 # usage: wavec in.wave out.wave
 
-buf src 65536
+buf src 81920
 buf tokk 16384
 buf tlen 16384
 buf tival 131072
@@ -11,10 +11,8 @@ buf ro 8192
 buf pool 16384
 buf gnm 3072
 buf lnm 3072
-buf fnm 3072
-buf foff 1024
-buf cat 16384
-buf cnm 24576
+buf fnm 6144
+buf foff 2048
 buf sat 8192
 buf soff 8192
 buf path 256
@@ -39,6 +37,7 @@ ng = 0
 nl = 0
 nf = 0
 nc = 0
+nk = 0
 ns = 0
 in_fn = 0
 loop_d = 0
@@ -404,7 +403,13 @@ fn lex {
                                                                                                 p = p + 1
                                                                                                 add_tok(15, 0, 0)
                                                                                             }
-                                                                                            otherwise { add_tok(13, 0, 0) }
+                                                                                            otherwise {
+                                                                                                when src_at(p) == 60 {
+                                                                                                    p = p + 1
+                                                                                                    add_tok(31, 0, 0)
+                                                                                                }
+                                                                                                otherwise { add_tok(13, 0, 0) }
+                                                                                            }
                                                                                         }
                                                                                         otherwise {
                                                                                             when c == 62 {
@@ -412,11 +417,38 @@ fn lex {
                                                                                                     p = p + 1
                                                                                                     add_tok(16, 0, 0)
                                                                                                 }
-                                                                                                otherwise { add_tok(14, 0, 0) }
+                                                                                                otherwise {
+                                                                                                    when src_at(p) == 62 {
+                                                                                                        p = p + 1
+                                                                                                        add_tok(32, 0, 0)
+                                                                                                    }
+                                                                                                    otherwise { add_tok(14, 0, 0) }
+                                                                                                }
                                                                                             }
                                                                                             otherwise {
                                                                                                 when c == 63 { add_tok(27, 0, 0) }
-                                                                                                otherwise { fail(17) }
+                                                                                                otherwise {
+                                                                                                    when c == 38 {
+                                                                                                        when src_at(p) == 38 {
+                                                                                                            p = p + 1
+                                                                                                            add_tok(33, 0, 0)
+                                                                                                        }
+                                                                                                        otherwise { add_tok(28, 0, 0) }
+                                                                                                    }
+                                                                                                    otherwise {
+                                                                                                        when c == 124 {
+                                                                                                            when src_at(p) == 124 {
+                                                                                                                p = p + 1
+                                                                                                                add_tok(34, 0, 0)
+                                                                                                            }
+                                                                                                            otherwise { add_tok(29, 0, 0) }
+                                                                                                        }
+                                                                                                        otherwise {
+                                                                                                            when c == 94 { add_tok(30, 0, 0) }
+                                                                                                            otherwise { fail(17) }
+                                                                                                        }
+                                                                                                    }
+                                                                                                }
                                                                                             }
                                                                                         }
                                                                                     }
@@ -585,7 +617,7 @@ fn kw_syscall {
 fn g_len i { -> gnm[i * 24 + 23] }
 fn l_len i { -> lnm[i * 24 + 23] }
 fn f_len i { -> fnm[i * 24 + 23] }
-fn c_len i { -> peek(950272 + i * 24 + 23) }
+fn c_len i { -> peek(933000 + i * 24 + 23) }
 
 fn find_global off n {
     i = 0
@@ -669,7 +701,7 @@ fn find_fn off n {
 }
 
 fn add_fn off n {
-    when nf >= 128 { fail(20) }
+    when nf >= 256 { fail(20) }
     i = 0
     loop {
         when i >= n { break }
@@ -682,16 +714,16 @@ fn add_fn off n {
 }
 
 fn add_call at off n builtin {
-    when nc >= 1536 { fail(21) }
-    store64(917504, nc * 2, at)
-    store64(917504, nc * 2 + 1, builtin)
+    when nc >= 2048 { fail(21) }
+    store64(900000, nc * 2, at)
+    store64(900000, nc * 2 + 1, builtin)
     i = 0
     loop {
         when i >= n { break }
-        poke(950272 + nc * 24 + i, peek(off + i))
+        poke(933000 + nc * 24 + i, peek(off + i))
         i = i + 1
     }
-    poke(950272 + nc * 24 + 23, n)
+    poke(933000 + nc * 24 + 23, n)
     nc = nc + 1
 }
 
@@ -723,7 +755,7 @@ fn store_local idx {
 fn load_global idx {
     e8(72)
     e8(184)
-    e64(6291456 + 851968 + idx * 8)
+    e64(14680064 + 851968 + idx * 8)
     e8(72)
     e8(139)
     e8(0)
@@ -732,7 +764,7 @@ fn load_global idx {
 fn store_global idx {
     e8(72)
     e8(187)
-    e64(6291456 + 851968 + idx * 8)
+    e64(14680064 + 851968 + idx * 8)
     e8(72)
     e8(137)
     e8(3)
@@ -789,7 +821,7 @@ fn mov_rbx_rax {
 fn emit_mem {
     e8(72)
     e8(187)
-    e64(6291456)
+    e64(14680064)
     e8(72)
     e8(1)
     e8(216)
@@ -915,7 +947,7 @@ fn parse_syscall_args is_stmt {
             e8(94)
             e8(72)
             e8(187)
-            e64(6291456)
+            e64(14680064)
             e8(72)
             e8(1)
             e8(222)
@@ -949,7 +981,7 @@ fn parse_syscall_args is_stmt {
             e8(94)
             e8(72)
             e8(187)
-            e64(6291456)
+            e64(14680064)
             e8(72)
             e8(1)
             e8(222)
@@ -980,7 +1012,7 @@ fn parse_syscall_args is_stmt {
             when is_str == 0 {
                 e8(72)
                 e8(187)
-                e64(6291456)
+                e64(14680064)
                 e8(72)
                 e8(1)
                 e8(223)
@@ -1034,6 +1066,435 @@ fn pop_args n {
     }
 }
 
+
+buf kst 3072
+buf ksv 1024
+buf mnm 32
+
+fn kw_const { -> kw5(99, 111, 110, 115, 116) }
+
+fn find_const off n {
+    i = 0
+    loop {
+        when i >= nk { break }
+        when name_eq(kst + i * 24, kst[i * 24 + 23], off, n) { -> i }
+        i = i + 1
+    }
+    -> 0 - 1
+}
+
+fn add_const off n v {
+    when nk >= 128 { fail(60) }
+    i = 0
+    loop {
+        when i >= n { break }
+        kst[nk * 24 + i] = peek(off + i)
+        i = i + 1
+    }
+    kst[nk * 24 + 23] = n
+    store64(ksv, nk, v)
+    nk = nk + 1
+    -> 0
+}
+
+fn ce_primary {
+    skip_nl()
+    when kind() == 3 {
+        v = tval()
+        next()
+        -> v
+    }
+    when kind() == 17 {
+        next()
+        v = ce_bitor()
+        expect(18)
+        -> v
+    }
+    when kind() == 2 {
+        n = copy_nm()
+        ci = find_const(nm, n)
+        when ci < 0 { fail(61) }
+        next()
+        -> load64(ksv, ci)
+    }
+    fail(62)
+    -> 0
+}
+
+fn ce_unary {
+    skip_nl()
+    when kind() == 6 {
+        next()
+        -> 0 - ce_unary()
+    }
+    -> ce_primary()
+}
+
+fn ce_mul {
+    a = ce_unary()
+    loop {
+        skip_nl()
+        k = kind()
+        when k != 7 {
+            when k != 8 {
+                when k != 9 { break }
+            }
+        }
+        next()
+        b = ce_unary()
+        when k == 7 { a = a * b }
+        otherwise {
+            when b == 0 { fail(63) }
+            when k == 8 { a = a / b }
+            otherwise { a = a % b }
+        }
+    }
+    -> a
+}
+
+fn ce_add {
+    a = ce_mul()
+    loop {
+        skip_nl()
+        k = kind()
+        when k != 5 {
+            when k != 6 { break }
+        }
+        next()
+        b = ce_mul()
+        when k == 5 { a = a + b }
+        otherwise { a = a - b }
+    }
+    -> a
+}
+
+fn ce_shift {
+    a = ce_add()
+    loop {
+        skip_nl()
+        k = kind()
+        when k != 31 {
+            when k != 32 { break }
+        }
+        next()
+        b = ce_add()
+        b = b & 63
+        when k == 31 { a = a << b }
+        otherwise { a = a >> b }
+    }
+    -> a
+}
+
+fn ce_cmp {
+    a = ce_shift()
+    loop {
+        skip_nl()
+        k = kind()
+        when k < 11 { break }
+        when k > 16 { break }
+        next()
+        b = ce_shift()
+        r = 0
+        when k == 11 {
+            when a == b { r = 1 }
+        }
+        otherwise {
+            when k == 12 {
+                when a != b { r = 1 }
+            }
+            otherwise {
+                when k == 13 {
+                    when a < b { r = 1 }
+                }
+                otherwise {
+                    when k == 14 {
+                        when a > b { r = 1 }
+                    }
+                    otherwise {
+                        when k == 15 {
+                            when a <= b { r = 1 }
+                        }
+                        otherwise {
+                            when a >= b { r = 1 }
+                        }
+                    }
+                }
+            }
+        }
+        a = r
+    }
+    -> a
+}
+
+fn ce_bitand {
+    a = ce_cmp()
+    loop {
+        skip_nl()
+        when kind() != 28 { break }
+        next()
+        a = a & ce_cmp()
+    }
+    -> a
+}
+
+fn ce_bitxor {
+    a = ce_bitand()
+    loop {
+        skip_nl()
+        when kind() != 30 { break }
+        next()
+        a = a ^ ce_bitand()
+    }
+    -> a
+}
+
+fn ce_bitor {
+    a = ce_bitxor()
+    loop {
+        skip_nl()
+        when kind() != 29 { break }
+        next()
+        a = a | ce_bitxor()
+    }
+    -> a
+}
+
+fn meth2 a b {
+    when mnm[23] != 2 { -> 0 }
+    when mnm[0] != a { -> 0 }
+    when mnm[1] != b { -> 0 }
+    -> 1
+}
+
+fn meth3 a b c {
+    when mnm[23] != 3 { -> 0 }
+    when mnm[0] != a { -> 0 }
+    when mnm[1] != b { -> 0 }
+    when mnm[2] != c { -> 0 }
+    -> 1
+}
+
+fn meth4 a b c d {
+    when mnm[23] != 4 { -> 0 }
+    when mnm[0] != a { -> 0 }
+    when mnm[1] != b { -> 0 }
+    when mnm[2] != c { -> 0 }
+    when mnm[3] != d { -> 0 }
+    -> 1
+}
+
+fn meth6 a b c d e f {
+    when mnm[23] != 6 { -> 0 }
+    when mnm[0] != a { -> 0 }
+    when mnm[1] != b { -> 0 }
+    when mnm[2] != c { -> 0 }
+    when mnm[3] != d { -> 0 }
+    when mnm[4] != e { -> 0 }
+    when mnm[5] != f { -> 0 }
+    -> 1
+}
+
+fn recv_mem n {
+    when n != 3 { -> 0 }
+    when nm[0] != 109 { -> 0 }
+    when nm[1] != 101 { -> 0 }
+    when nm[2] != 109 { -> 0 }
+    -> 1
+}
+
+fn recv_io n {
+    when n != 2 { -> 0 }
+    when nm[0] != 105 { -> 0 }
+    when nm[1] != 111 { -> 0 }
+    -> 1
+}
+
+fn copy_meth {
+    i = 0
+    n = tln()
+    loop {
+        when i >= n { break }
+        mnm[i] = tok_ch(i)
+        i = i + 1
+    }
+    mnm[23] = n
+    -> n
+}
+
+fn emit_load w {
+    emit_mem()
+    when w == 8 {
+        e8(72)
+        e8(15)
+        e8(182)
+        e8(0)
+        -> 0
+    }
+    when w == 32 {
+        e8(139)
+        e8(0)
+        -> 0
+    }
+    e8(72)
+    e8(139)
+    e8(0)
+    -> 0
+}
+
+fn emit_store w {
+    e8(88)
+    e8(95)
+    e8(72)
+    e8(137)
+    e8(251)
+    e8(72)
+    e8(129)
+    e8(195)
+    e32(14680064)
+    when w == 8 {
+        e8(136)
+        e8(3)
+        -> 0
+    }
+    when w == 32 {
+        e8(137)
+        e8(3)
+        -> 0
+    }
+    e8(72)
+    e8(137)
+    e8(3)
+    -> 0
+}
+
+fn mem_read_width {
+    when meth2(114, 56) { -> 8 }
+    when meth4(112, 101, 101, 107) { -> 8 }
+    when meth3(114, 51, 50) { -> 32 }
+    when meth6(112, 101, 101, 107, 51, 50) { -> 32 }
+    when meth3(114, 54, 52) { -> 64 }
+    when meth6(112, 101, 101, 107, 54, 52) { -> 64 }
+    -> 0
+}
+
+fn mem_write_width {
+    when meth2(119, 56) { -> 8 }
+    when meth4(112, 111, 107, 101) { -> 8 }
+    when meth3(119, 51, 50) { -> 32 }
+    when meth6(112, 111, 107, 101, 51, 50) { -> 32 }
+    when meth3(119, 54, 52) { -> 64 }
+    when meth6(112, 111, 107, 101, 54, 52) { -> 64 }
+    -> 0
+}
+
+fn parse_mem_read w {
+    expect(17)
+    parse_expr()
+    expect(18)
+    emit_load(w)
+    -> 0
+}
+
+fn parse_mem_write w {
+    expect(17)
+    parse_expr()
+    push_rax()
+    expect(23)
+    parse_expr()
+    push_rax()
+    expect(18)
+    emit_store(w)
+    -> 0
+}
+
+fn emit_io_out {
+    when kind() == 4 {
+        intern_pool(tval(), tln())
+        e8(72)
+        e8(137)
+        e8(198)
+        e8(72)
+        e8(199)
+        e8(194)
+        e32(tln())
+        next()
+        emit_write()
+        -> 0
+    }
+    parse_expr()
+    e8(232)
+    add_call(here(), nm, 0, 1)
+    e32(0)
+    e8(106)
+    e8(10)
+    e8(72)
+    e8(137)
+    e8(230)
+    e8(72)
+    e8(199)
+    e8(194)
+    e32(1)
+    emit_write()
+    e8(72)
+    e8(131)
+    e8(196)
+    e8(8)
+    -> 0
+}
+
+fn emit_io_byte {
+    expect(17)
+    parse_expr()
+    expect(18)
+    e8(80)
+    e8(72)
+    e8(137)
+    e8(230)
+    e8(72)
+    e8(199)
+    e8(194)
+    e32(1)
+    emit_write()
+    e8(72)
+    e8(131)
+    e8(196)
+    e8(8)
+    -> 0
+}
+
+fn parse_dotted n stmt {
+    next()
+    when kind() != 2 { fail(64) }
+    copy_meth()
+    next()
+    when recv_mem(n) {
+        w = mem_read_width()
+        when w != 0 {
+            parse_mem_read(w)
+            -> 0
+        }
+        w = mem_write_width()
+        when w != 0 {
+            parse_mem_write(w)
+            -> 0
+        }
+        fail(65)
+    }
+    when recv_io(n) {
+        when meth3(111, 117, 116) {
+            emit_io_out()
+            -> 0
+        }
+        when meth4(98, 121, 116, 101) {
+            emit_io_byte()
+            -> 0
+        }
+        fail(66)
+    }
+    fail(67)
+    -> 0
+}
+
 fn parse_primary {
     skip_nl()
     when kind() == 3 {
@@ -1071,6 +1532,10 @@ fn parse_primary {
         }
         n = copy_nm()
         next()
+        when kind() == 26 {
+            parse_dotted(n, 0)
+            -> 0
+        }
         when kind() == 17 {
             next()
             # builtins
@@ -1082,7 +1547,7 @@ fn parse_primary {
                                 expect(18)
                                 e8(72)
                                 e8(184)
-                                e64(6291456 + 983040)
+                                e64(14680064 + 983040)
                                 e8(72)
                                 e8(15)
                                 e8(182)
@@ -1159,6 +1624,11 @@ fn parse_primary {
             e8(15)
             e8(182)
             e8(0)
+            -> 0
+        }
+        ci = find_const(nm, n)
+        when ci >= 0 {
+            mov_rax_imm(load64(ksv, ci))
             -> 0
         }
         add_local(nm, n)
@@ -1251,8 +1721,40 @@ fn parse_add {
     -> 0
 }
 
-fn parse_expr {
+fn parse_shift {
     parse_add()
+    loop {
+        skip_nl()
+        k = kind()
+        when k != 31 {
+            when k != 32 { break }
+        }
+        next()
+        push_rax()
+        parse_add()
+        mov_rbx_rax()
+        e8(88)
+        e8(81)
+        e8(72)
+        e8(137)
+        e8(217)
+        when k == 31 {
+            e8(72)
+            e8(211)
+            e8(224)
+        }
+        otherwise {
+            e8(72)
+            e8(211)
+            e8(232)
+        }
+        e8(89)
+    }
+    -> 0
+}
+
+fn parse_cmp {
+    parse_shift()
     loop {
         skip_nl()
         k = kind()
@@ -1260,7 +1762,7 @@ fn parse_expr {
         when k > 16 { break }
         next()
         push_rax()
-        parse_add()
+        parse_shift()
         mov_rbx_rax()
         e8(88)
         e8(72)
@@ -1287,6 +1789,62 @@ fn parse_expr {
         e8(182)
         e8(192)
     }
+    -> 0
+}
+
+fn parse_bitand {
+    parse_cmp()
+    loop {
+        skip_nl()
+        when kind() != 28 { break }
+        next()
+        push_rax()
+        parse_cmp()
+        mov_rbx_rax()
+        e8(88)
+        e8(72)
+        e8(33)
+        e8(216)
+    }
+    -> 0
+}
+
+fn parse_bitxor {
+    parse_bitand()
+    loop {
+        skip_nl()
+        when kind() != 30 { break }
+        next()
+        push_rax()
+        parse_bitand()
+        mov_rbx_rax()
+        e8(88)
+        e8(72)
+        e8(49)
+        e8(216)
+    }
+    -> 0
+}
+
+fn parse_bitor {
+    parse_bitxor()
+    loop {
+        skip_nl()
+        when kind() != 29 { break }
+        next()
+        push_rax()
+        parse_bitxor()
+        mov_rbx_rax()
+        e8(88)
+        e8(72)
+        e8(9)
+        e8(216)
+    }
+    -> 0
+}
+
+fn parse_expr {
+    parse_bitor()
     -> 0
 }
 
@@ -1376,6 +1934,18 @@ fn skip_stmt_or_block {
 fn parse_stmt {
     skip_nl()
     when kind() == 2 {
+        when kw_const() {
+            next()
+            when kind() != 2 { fail(68) }
+            n = copy_nm()
+            next()
+            expect(10)
+            save_nm(lhs, n)
+            v = ce_bitor()
+            n = restore_nm(lhs)
+            add_const(nm, n, v)
+            -> 0
+        }
         when kw_uni() {
             skip_stmt_or_block()
             -> 0
@@ -1508,9 +2078,20 @@ fn parse_stmt {
             when kind() != 2 { fail(49) }
             n = copy_nm()
             next()
-            when kind() != 3 { fail(50) }
-            sz = tval()
-            next()
+            save_nm(lhs, n)
+            when kind() == 3 {
+                sz = tval()
+                next()
+            }
+            otherwise {
+                when kind() != 2 { fail(50) }
+                cn = copy_nm()
+                ci = find_const(nm, cn)
+                when ci < 0 { fail(50) }
+                sz = load64(ksv, ci)
+                next()
+            }
+            n = restore_nm(lhs)
             add_local(nm, n)
             mov_rax_imm(buf_bump)
             buf_bump = buf_bump + sz
@@ -1547,7 +2128,7 @@ fn parse_stmt {
             e8(72)
             e8(129)
             e8(195)
-            e32(6291456)
+            e32(14680064)
             e8(136)
             e8(3)
             -> 0
@@ -1558,6 +2139,10 @@ fn parse_stmt {
         }
         n = copy_nm()
         next()
+        when kind() == 26 {
+            parse_dotted(n, 1)
+            -> 0
+        }
         when kind() == 10 {
             next()
             add_local(nm, n)
@@ -1589,7 +2174,7 @@ fn parse_stmt {
             e8(72)
             e8(129)
             e8(195)
-            e32(6291456)
+            e32(14680064)
             e8(136)
             e8(3)
             -> 0
@@ -1678,7 +2263,7 @@ fn emit_pack {
     e8(36)
     e8(72)
     e8(187)
-    e64(6291456 + 983040)
+    e64(14680064 + 983040)
     e8(136)
     e8(3)
     e8(72)
@@ -1885,7 +2470,7 @@ fn emit_arg_helpers {
     e8(8)
     e8(72)
     e8(187)
-    e64(6291456 + 983048)
+    e64(14680064 + 983048)
     e8(72)
     e8(49)
     e8(201)
@@ -1929,7 +2514,7 @@ fn emit_arg_helpers {
     e8(16)
     e8(72)
     e8(187)
-    e64(6291456 + 983048)
+    e64(14680064 + 983048)
     e8(72)
     e8(49)
     e8(201)
@@ -2293,8 +2878,8 @@ fn patch_all {
     i = 0
     loop {
         when i >= nc { break }
-        at = load64(917504, i * 2)
-        b = load64(917504, i * 2 + 1)
+        at = load64(900000, i * 2)
+        b = load64(900000, i * 2 + 1)
         target = 0
         found = 0
         when b == 1 {
@@ -2314,7 +2899,7 @@ fn patch_all {
             j = 0
             loop {
                 when j >= n { break }
-                nm[j] = peek(950272 + i * 24 + j)
+                nm[j] = peek(933000 + i * 24 + j)
                 j = j + 1
             }
             fi = find_fn(nm, n)
@@ -2422,7 +3007,7 @@ when argc() < 3 { fail(1) }
 copy_arg(1, path)
 fd = syscall.open(path, 0, 0)
 when fd < 0 { fail(2) }
-src_n = syscall.read(fd, src, 65535)
+src_n = syscall.read(fd, src, 81919)
 syscall.close(fd)
 when src_n < 0 { fail(3) }
 src[src_n] = 0
