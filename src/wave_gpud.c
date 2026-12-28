@@ -112,6 +112,75 @@ static int write_full(SOCKET s, const void *buf, int n) {
     return 0;
 }
 
+
+/* ---- Stage 11A: whole-graph fused CUDA batch (op 10) / inf-vein subgraph (op 11) ----
+   One request -> one response. Payload packing keeps both directions inside the
+   guest 512-byte TCP mailbox: inputs 14 bits/element (t0:5, t1:5, t2:4),
+   output 10 bits/element. Returns 0 on success, -1 on transport error. */
+static uint32_t graph_get_bits(const unsigned char *p, uint32_t bit, uint32_t width) {
+    uint32_t v = 0, i;
+    for (i = 0; i < width; i++) {
+        uint32_t b = bit + i;
+        v |= (uint32_t)((p[b / 8] >> (b % 8)) & 1u) << i;
+    }
+    return v;
+}
+static void graph_put_bits(unsigned char *p, uint32_t bit, uint32_t width, uint32_t v) {
+    uint32_t i;
+    for (i = 0; i < width; i++) {
+        uint32_t b = bit + i;
+        if ((v >> i) & 1u) p[b / 8] |= (unsigned char)(1u << (b % 8));
+    }
+}
+static int graph_is_op(uint32_t op) {
+    return op == GPU_OP_FUSED_GRAPH || op == GPU_OP_VEIN_SUBGRAPH;
+}
+static uint32_t graph_in_bytes(uint32_t n) { return (n * 14u + 7u) / 8u; }
+static uint32_t graph_out_bytes(uint32_t n) { return (n * 10u + 7u) / 8u; }
+
+static int serve_graph(SOCKET c, const GpuJobHdr *job) {
+    GpuRspHdr rsp;
+    unsigned char pk[1024];
+    int64_t *t0, *t1, *t2, *out;
+    uint32_t n = job->n, i, inb, outb;
+    int ok = 0;
+    memset(&rsp, 0, sizeof(rsp));
+    memcpy(rsp.magic, GPU_RSP_MAGIC, 8);
+    if (n < 1 || n > 256) {
+        return write_full(c, &rsp, (int)sizeof(rsp));
+    }
+    inb = graph_in_bytes(n);
+    outb = graph_out_bytes(n);
+    if (read_full(c, pk, (int)inb) != 0) return -1;
+    t0 = calloc(n, 8); t1 = calloc(n, 8); t2 = calloc(n, 8); out = calloc(n, 8);
+    if (t0 && t1 && t2 && out) {
+        int range_ok = 1;
+        for (i = 0; i < n; i++) {
+            t0[i] = graph_get_bits(pk, i * 14u, 5);
+            t1[i] = graph_get_bits(pk, i * 14u + 5u, 5);
+            t2[i] = graph_get_bits(pk, i * 14u + 10u, 4);
+        }
+        if (wave_cuda_run_graph(job, t0, t1, t2, out, &rsp) == 0 && rsp.ok) {
+            for (i = 0; i < n; i++) {
+                if (out[i] < 0 || out[i] > 1023) range_ok = 0;
+            }
+            if (range_ok) ok = 1;
+        }
+        if (ok) {
+            memset(pk, 0, outb);
+            for (i = 0; i < n; i++) graph_put_bits(pk, i * 10u, 10, (uint32_t)out[i]);
+        }
+    }
+    free(t0); free(t1); free(t2); free(out);
+    if (!ok) {
+        memset(&rsp, 0, sizeof(rsp));
+        memcpy(rsp.magic, GPU_RSP_MAGIC, 8);
+        return write_full(c, &rsp, (int)sizeof(rsp));
+    }
+    if (write_full(c, &rsp, (int)sizeof(rsp)) != 0) return -1;
+    return write_full(c, pk, (int)outb);
+}
+
 static void serve_client(SOCKET c) {
     GpuJobHdr job;
     GpuRspHdr rsp;
@@ -123,7 +192,12 @@ static void serve_client(SOCKET c) {
     if (!a || !b || !out) goto done;
     for (;;) {
         if (read_full(c, &job, (int)sizeof(job)) != 0) break;
-        if (memcmp(job.magic, GPU_JOB_MAGIC, 8) != 0 || job.n > GPU_IPC_MAX_N) break;
+        if (memcmp(job.magic, GPU_JOB_MAGIC, 8) != 0) break;
+        if (graph_is_op(job.op)) {
+            if (serve_graph(c, &job) != 0) break;
+            continue;
+        }
+        if (job.n > GPU_IPC_MAX_N) break;
         n = job.n;
         if (gpu_job_needs_a(job.op) && n && read_full(c, a, (int)(n * gpu_job_esz(job.op))) != 0) break;
         if (gpu_job_needs_b(job.op) && n && read_full(c, b, (int)(n * 8)) != 0) break;

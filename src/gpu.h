@@ -46,6 +46,14 @@
 #define GPU_OP_FILL 7
 #define GPU_OP_PROBE 8
 #define GPU_OP_PIXFILL 9
+#define GPU_OP_FUSED_GRAPH 10
+#define GPU_OP_VEIN_SUBGRAPH 11
+/* Stage 11A graph transport (fits the 512 B guest TCP mailbox):
+   request  WAVEGPUJ(40) + packed inputs: per element t0 (5 bits) | t1 (5 bits) | t2 (4 bits), LSB first
+   rules = chain_len (1..8), local = left tensor of step 0 (0..2), start byte s = op | rhs<<4
+   (op 1 ADD 2 SUB 3 MUL; rhs 0..2 tensor, 3 previous value)
+   reply    WAVEGPUR(48) + packed output: per element 10 bits; result = sum(out), c0 = dot(t0,t2),
+   c1 = CUDA kernel launches, clast = engine tag (10 CUDA whole graph, 11 inf-vein subgraph) */
 
 #define GPU_LOOP_MIN 64
 
