@@ -148,9 +148,9 @@ data -> transform -> output
 `platform` `compat` `bridge` 进入操作系统桥。
 `blackhole` `MeshBrain` `MultiNova` `BaseForce` `TileQuattro` 仍拒绝。
 
-## Wave v2
+## Wave v0.1.0-alpha.1
 
-完整规格见 [`WAVE_V2_SPEC.md`](WAVE_V2_SPEC.md)。
+完整规格见 [`WAVE_0_1_ALPHA_1_SPEC.md`](WAVE_0_1_ALPHA_1_SPEC.md)。
 
 - 位运算：`&`、`|`、`^`、`<<`、`>>`（`>>` 为逻辑右移）。
 - `const NAME = expr`：编译期常量，可用于表达式和 `buf` 大小。

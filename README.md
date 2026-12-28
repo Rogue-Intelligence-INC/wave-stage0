@@ -1,14 +1,16 @@
 # Wave
 
+当前 A 测发布版本：**v0.1.0-alpha.1**（标准 SemVer，Alpha 测试版）。
+
 Wave 是把组合规则转译为机器行为的语言。程序写意图与规则组合，编译器经 `lex/parse -> rewrite (9 个基础算子 + 框) -> derive (统一场选路 + x86-64 代码生成) -> emit` 直接产出二进制 **Wave 文件（v4）**（以及独立可运行的 `--elf`）。
 
-当前仓库是可运行的 Wave Stage 0 实现：动态 Fate 版本、静态整数版本、GPU、Tile 四池内存、数据库、管道、图形、本机操作系统桥，以及用 Wave 写的命令行系统（`system/cli.wave`）。Val OS 是自己的系统，当前源码在 [Valhalla/val-os](https://github.com/Rogue-Intelligence-INC/Valhalla/tree/main/val-os)。本仓库仍保留 `val/` 作为语言侧对照与门禁。规格见 [`SPEC.md`](SPEC.md)，手册见 [`docs/handbook.md`](docs/handbook.md)。Wave v2 的语言扩展见 [`docs/WAVE_V2_SPEC.md`](docs/WAVE_V2_SPEC.md)。
+当前仓库是可运行的 Wave Stage 0 实现：动态 Fate 版本、静态整数版本、GPU、Tile 四池内存、数据库、管道、图形、本机操作系统桥，以及用 Wave 写的命令行系统（`system/cli.wave`）。Val OS 是自己的系统，当前源码在 [Valhalla/val-os](https://github.com/Rogue-Intelligence-INC/Valhalla/tree/main/val-os)。本仓库仍保留 `val/` 作为语言侧对照与门禁。规格见 [`SPEC.md`](SPEC.md)，手册见 [`docs/handbook.md`](docs/handbook.md)。Wave v0.1.0-alpha.1 的语言扩展见 [`docs/WAVE_0_1_ALPHA_1_SPEC.md`](docs/WAVE_0_1_ALPHA_1_SPEC.md)。
 
 原始参考实现仍在 `Wave`、`wave-c`、`wave-bin`、`wave-asm`。本仓库不改那些树。
 
-## Wave v2
+## Wave v0.1.0-alpha.1
 
-Wave v2 在 Stage 0 编译器上增加以下语言能力，分四个阶段落地（`ee62324`、`94ddc8d`、`8fb9e30`、`ad5a072`）。完整规格见 [`docs/WAVE_V2_SPEC.md`](docs/WAVE_V2_SPEC.md)。
+Wave v0.1.0-alpha.1 在 Stage 0 编译器上增加以下语言能力，分四个阶段落地（`ee62324`、`94ddc8d`、`8fb9e30`、`ad5a072`）。完整规格见 [`docs/WAVE_0_1_ALPHA_1_SPEC.md`](docs/WAVE_0_1_ALPHA_1_SPEC.md)。
 
 - **原生位运算** `&`、`|`、`^`、`<<`、`>>`：动态、静态与 `--static --native-entry` 后端都生成真实的 x86-64 位运算指令。`>>` 是逻辑右移，移位次数按模 64 取值。优先级上 `<<` / `>>` 低于加减、高于比较，`&`、`^`、`|` 依次低于比较、高于 `&&`。
 - **编译期 `const`**：`const NAME = expr`，常量表达式可使用整数、算术、位运算、比较、已定义的常量以及 `Name.size` / `Name.field` / `Name.count`；常量可用于任意表达式和 `buf` 大小。
@@ -116,7 +118,7 @@ qemu-system-x86_64 -drive file=out/valos.img,format=raw,if=ide -boot c -m 128 -v
 | [`docs/handbook.md`](docs/handbook.md) | 完整手册（含 Val OS、CLI 与自举说明） |
 | [`docs/SYNTAX.md`](docs/SYNTAX.md) | 语法速查 |
 | [`docs/LANGUAGE_REFERENCE.md`](docs/LANGUAGE_REFERENCE.md) | 运行时接口、类型与线性内存布局 |
-| [`docs/WAVE_V2_SPEC.md`](docs/WAVE_V2_SPEC.md) | Wave v2：位运算、`const`、`struct`、intrinsic 注册表、作用域 `fate`、`opgroup`、符号防呆与自举覆盖 |
+| [`docs/WAVE_0_1_ALPHA_1_SPEC.md`](docs/WAVE_0_1_ALPHA_1_SPEC.md) | Wave v0.1.0-alpha.1：位运算、`const`、`struct`、intrinsic 注册表、作用域 `fate`、`opgroup`、符号防呆与自举覆盖 |
 | [`docs/BOOTSTRAP.md`](docs/BOOTSTRAP.md) | 自举编译路线与各阶段门禁 |
 | [`docs/MACHINE.md`](docs/MACHINE.md) | 用 Wave 生成机器映像、符号表与 ELF64 可重定位对象 |
 
@@ -144,18 +146,18 @@ wave0.exe wavec.wave -o out/boot_c0.wave
 ./wave out/boot_b1.wave wavec.wave out/boot_b2.wave
 ```
 
-Wave v2 阶段 4 与全语法自举升级把 `wavec.wave` 同步到 `0xE00000` 线性内存基址，完整覆盖 Wave v2 全部语法：原生位运算（`& | ^ << >>`）、`const`、紧凑 `struct`（`Name.size` / `Name.field`、嵌套结构体与定长数组 `T[N]`、`buf` 常量表达式大小）、`mem.*` / `io.*`（及裸 `peek32/64` / `poke32/64`）、作用域 `fate { prefer(...); limit(...); observe(...); field(...); ... }` 与一等 `opgroup`（`Name.count` / `Name_select` / `Name`）；同时去掉了 384 KiB `tname` 冗余缓冲，把容量扩到 256 个函数、131,072 字节源码、32,768 个 token、131,072 字节代码缓冲与 2,048 个调用点。
+Wave v0.1.0-alpha.1 阶段 4 与全语法自举升级把 `wavec.wave` 同步到 `0xE00000` 线性内存基址，完整覆盖 Wave v0.1.0-alpha.1 全部语法：原生位运算（`& | ^ << >>`）、`const`、紧凑 `struct`（`Name.size` / `Name.field`、嵌套结构体与定长数组 `T[N]`、`buf` 常量表达式大小）、`mem.*` / `io.*`（及裸 `peek32/64` / `poke32/64`）、作用域 `fate { prefer(...); limit(...); observe(...); field(...); ... }` 与一等 `opgroup`（`Name.count` / `Name_select` / `Name`）；同时去掉了 384 KiB `tname` 冗余缓冲，把容量扩到 256 个函数、131,072 字节源码、32,768 个 token、131,072 字节代码缓冲与 2,048 个调用点。
 
-已验证 `out/boot_b1.wave` 与 `out/boot_b2.wave` 字节完全相同（2026-12-29，Wave v2 全语法自举）：
+已验证 `out/boot_b1.wave` 与 `out/boot_b2.wave` 字节完全相同（2026-12-29，Wave v0.1.0-alpha.1 全语法自举）：
 - 大小：**90,442 字节**
 - SHA256：`833b365e0aab5e49e6762f2137d7a57686ca43b18b624f660f0faaff50cbc68e`
-- `B2` 编译并运行了全部 Wave v2 回归测试（`reg_wave2_p1_const`、`reg_wave2_p2_struct`、`reg_wave2_p2_intrinsics`、`reg_wave2_p3_fate`、`reg_wave2_p3_opgroup` 以及综合测试 `tests/reg_wave2_selfhost.wave`），输出与 `wave0` 完全一致。
+- `B2` 编译并运行了全部 Wave v0.1.0-alpha.1 回归测试（`reg_wave2_p1_const`、`reg_wave2_p2_struct`、`reg_wave2_p2_intrinsics`、`reg_wave2_p3_fate`、`reg_wave2_p3_opgroup` 以及综合测试 `tests/reg_wave2_selfhost.wave`），输出与 `wave0` 完全一致。
 
-Val-OS 端内编译：Valhalla `val-os` 的 `ALGBENCH` 基准 `[31] fate_wavec_selfhost` 在 Val-OS 内把一段 Wave v2 源码（302 字节，使用 `struct`、`const`、`opgroup`、作用域 `fate { ... }`、原生位运算与 `io.out`）写入 VFS，调用卷上的 `/wavec.wave` 编译成 WAVE v4 文件（1,410 字节），再直接运行，程序输出 `8 4 2 8 14 6 8 8`，结束后删除临时文件。全量 `build.ps1` 与 5 组 QEMU 基准（`RENDBENCH`、`APPBENCH`、`IMEBENCH`、`MODBENCH`、`ALGBENCH [1]`–`[32]`）全部通过，`EXCEPTIONS=0`，`LEFTOVER_PROCS=0`。
+Val-OS 端内编译：Valhalla `val-os` 的 `ALGBENCH` 基准 `[31] fate_wavec_selfhost` 在 Val-OS 内把一段 Wave v0.1.0-alpha.1 源码（302 字节，使用 `struct`、`const`、`opgroup`、作用域 `fate { ... }`、原生位运算与 `io.out`）写入 VFS，调用卷上的 `/wavec.wave` 编译成 WAVE v4 文件（1,410 字节），再直接运行，程序输出 `8 4 2 8 14 6 8 8`，结束后删除临时文件。全量 `build.ps1` 与 5 组 QEMU 基准（`RENDBENCH`、`APPBENCH`、`IMEBENCH`、`MODBENCH`、`ALGBENCH [1]`–`[32]`）全部通过，`EXCEPTIONS=0`，`LEFTOVER_PROCS=0`。
 
 ## 当前范围与后续路线
 
-- **已落地**：完整 Stage 0 语言与动态/静态编译器、独立 `--elf`、本机操作系统桥、`system/cli.wave`、Wave 写的 Val OS 命令行与 Fate 引导、VALVOL2 自有卷、QEMU 裸机 BIOS 引导、Wave 写的网络/USB/音频/附属磁盘驱动、底座常驻 GPU 会话，整数子集自举不动点 `B1 == B2`，以及 Wave v2（原生位运算、`const`、`struct`、统一 intrinsic 注册表、作用域 `fate { ... }`、`opgroup`、符号防呆），其中 `wavec.wave` 已完整自举 Wave v2 全部语法（含 `struct`、作用域 `fate { ... }` 与 `opgroup`）并在 Val-OS 内完成编译与运行。
+- **已落地**：完整 Stage 0 语言与动态/静态编译器、独立 `--elf`、本机操作系统桥、`system/cli.wave`、Wave 写的 Val OS 命令行与 Fate 引导、VALVOL2 自有卷、QEMU 裸机 BIOS 引导、Wave 写的网络/USB/音频/附属磁盘驱动、底座常驻 GPU 会话，整数子集自举不动点 `B1 == B2`，以及 Wave v0.1.0-alpha.1（原生位运算、`const`、`struct`、统一 intrinsic 注册表、作用域 `fate { ... }`、`opgroup`、符号防呆），其中 `wavec.wave` 已完整自举 Wave v0.1.0-alpha.1 全部语法（含 `struct`、作用域 `fate { ... }` 与 `opgroup`）并在 Val-OS 内完成编译与运行。
 - **已知限制 / 下一阶段**：
   - `wavec.wave` 当前覆盖整数子集，尚未覆盖浮点/字符串值/数组/对象等完整动态语言特性（Stage 2 目标）。
   - `--pe` / `--macho` 导出目前为实验性格式导出（生成代码仍为 Linux x86-64 syscall，尚未做跨平台 ABI/入口适配）。

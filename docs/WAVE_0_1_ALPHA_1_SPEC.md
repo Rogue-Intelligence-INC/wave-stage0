@@ -1,10 +1,10 @@
-# Wave v2 specification
+# Wave v0.1.0-alpha.1 specification
 
-This document describes the Wave v2 language additions implemented in the stage-0 compiler.
+This document describes the Wave v0.1.0-alpha.1 language additions implemented in the stage-0 compiler.
 
 ## Bitwise operators
 
-Wave v2 adds the native operators `&`, `|`, `^`, `<<`, and `>>`.
+Wave v0.1.0-alpha.1 adds the native operators `&`, `|`, `^`, `<<`, and `>>`.
 
 Precedence, from tighter to looser, keeping the existing arithmetic and comparison levels:
 
@@ -156,7 +156,7 @@ Multi-clause rule functions (`fn name(...) ? cond -> expr` and `fn name(...) -> 
 
 ## Self-hosting compiler `wavec.wave`
 
-Phase 4 (`ad5a072`) and the Wave v2 full self-hosting upgrade update the Wave-written compiler `wavec.wave` to cover the entire Wave v2 syntax:
+Phase 4 (`ad5a072`) and the Wave v0.1.0-alpha.1 full self-hosting upgrade update the Wave-written compiler `wavec.wave` to cover the entire Wave v0.1.0-alpha.1 syntax:
 
 - The linear-memory base is `0xE00000` (14,680,064), matching the expanded Wave v4 ABI code window.
 - It lexes and compiles the native bitwise operators `&`, `|`, `^`, `<<`, and `>>` (including single `&` and `|` alongside `&&` and `||`) and `;` separators.
@@ -175,7 +175,7 @@ Fixed point, verified on 2026-12-29:
 
 Valhalla `val-os` ships the same `wavec.wave` (with `use bare/layout` and `syscall.hw`) and runs `ALGBENCH` benchmark `[31] fate_wavec_selfhost` in `val/app_runtime.wave`:
 
-1. Write a 302-byte Wave v2 source file—exercising `struct S { a: u32; b: u8[4] }`, `const A = 12`, `const B = 10`, `opgroup G(x, y) { f0; f1 }`, scoped `fate { prefer(speed); limit(64); ... }`, native bitwise operators, and `io.out`—to `/tmp/sh_src.wave` in the VFS.
+1. Write a 302-byte Wave v0.1.0-alpha.1 source file—exercising `struct S { a: u32; b: u8[4] }`, `const A = 12`, `const B = 10`, `opgroup G(x, y) { f0; f1 }`, scoped `fate { prefer(speed); limit(64); ... }`, native bitwise operators, and `io.out`—to `/tmp/sh_src.wave` in the VFS.
 2. Run `/wavec.wave /tmp/sh_src.wave /tmp/sh_out.wave` inside Val-OS.
 3. Check that the 1,410-byte output starts with the `WAVE` magic and version 4.
 4. Run the output with `wave`; the program prints `8 4 2 8 14 6 8 8`.

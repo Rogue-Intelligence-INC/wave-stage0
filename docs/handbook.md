@@ -334,13 +334,13 @@ wave0.exe wavec.wave -o out/boot_c0.wave
 ./wave out/boot_b1.wave wavec.wave out/boot_b2.wave
 ```
 
-`out/boot_b1.wave` 与 `out/boot_b2.wave` 字节完全相同。Wave v2 全语法自举（2026-12-29，含 `struct`、作用域 `fate { ... }` 与 `opgroup`）之后为 90,442 字节，SHA256 `833b365e0aab5e49e6762f2137d7a57686ca43b18b624f660f0faaff50cbc68e`；历史值为 2026-12-28 阶段 4 的 70,179 字节（`4112e7f1…bfa41f`）、2026-12-22 的 57,121 字节（`d3bb6f03…7c33`）与 2026-12-20 的 53,524 字节（`1ABF7629…5351`）。完整动态语言自举为 Stage 2 目标，路线见 [`BOOTSTRAP.md`](BOOTSTRAP.md)。
+`out/boot_b1.wave` 与 `out/boot_b2.wave` 字节完全相同。Wave v0.1.0-alpha.1 全语法自举（2026-12-29，含 `struct`、作用域 `fate { ... }` 与 `opgroup`）之后为 90,442 字节，SHA256 `833b365e0aab5e49e6762f2137d7a57686ca43b18b624f660f0faaff50cbc68e`；历史值为 2026-12-28 阶段 4 的 70,179 字节（`4112e7f1…bfa41f`）、2026-12-22 的 57,121 字节（`d3bb6f03…7c33`）与 2026-12-20 的 53,524 字节（`1ABF7629…5351`）。完整动态语言自举为 Stage 2 目标，路线见 [`BOOTSTRAP.md`](BOOTSTRAP.md)。
 
 ---
 
-## 16a. Wave v2
+## 16a. Wave v0.1.0-alpha.1
 
-Wave v2 增加原生位运算、编译期 `const`、紧凑布局 `struct`（`Name.size` / `Name.field`）、统一 intrinsic 注册表与 `mem.*` / `io.*` 别名、作用域 `fate { prefer(...); limit(...); observe(...); field(i, e, r) ... }`、一等 `opgroup`，以及重复函数和函数与全局变量、`buf`、`const` 等重名的 `file:line` 硬报错。完整规格见 [`WAVE_V2_SPEC.md`](WAVE_V2_SPEC.md)。
+Wave v0.1.0-alpha.1 增加原生位运算、编译期 `const`、紧凑布局 `struct`（`Name.size` / `Name.field`）、统一 intrinsic 注册表与 `mem.*` / `io.*` 别名、作用域 `fate { prefer(...); limit(...); observe(...); field(i, e, r) ... }`、一等 `opgroup`，以及重复函数和函数与全局变量、`buf`、`const` 等重名的 `file:line` 硬报错。完整规格见 [`WAVE_0_1_ALPHA_1_SPEC.md`](WAVE_0_1_ALPHA_1_SPEC.md)。
 
 ```wave
 const MASK = (1 << 4) - 1
@@ -488,7 +488,7 @@ wave-stage0/
 │   ├── handbook.md
 │   ├── SYNTAX.md
 │   ├── LANGUAGE_REFERENCE.md
-│   ├── WAVE_V2_SPEC.md
+│   ├── WAVE_0_1_ALPHA_1_SPEC.md
 │   ├── BOOTSTRAP.md
 │   └── MACHINE.md
 ├── src/                 编译器、装载器、运行时、CUDA 会话
