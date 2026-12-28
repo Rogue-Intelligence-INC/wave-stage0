@@ -28,6 +28,14 @@ hello assign prec when loop fn rule fact peek buf outnum file
 
 历史记录（README）：53,524 字节，SHA256 `1ABF7629…5351`。2026-12-22 重跑（种子动态表结构 + Loader 拉起修复后）：57,121 字节，SHA256 `d3bb6f03…7c33`，B1==B2 仍成立。每改一次 `wavec.wave` 或种子，必须重跑这条链并更新记录；B1≠B2 时先查 `wavec.wave`，不就种子改行为迁就。
 
+### Wave v2 同步（2026-12-28，已落地）
+
+Wave v2 阶段 4（`ad5a072`）把 `wavec.wave` 同步到 `0xE00000` 线性内存基址，并加入原生位运算（`& | ^ << >>`）、`const` 与 `mem.*` / `io.*`（含 32/64 位读写）。容量：256 个函数、81,920 字节源码、2,048 个调用点。`struct`、作用域 `fate { ... }` 与 `opgroup` 目前只在种子编译器 `wave0` 中实现。
+
+- 不动点：`B1 == B2`，70,179 字节，SHA256 `4112e7f14479810920acc75eba45c96d2b8a91c142f14d395d02627699bfa41f`。
+- `B2` 编译并运行了使用 `const`、原生位运算、`mem.r8/w8/r32/w32/r64/w64` 与 `io.out/byte` 的 Wave v2 程序。
+- Val-OS 端内：Valhalla `val-os`（`7538781`）同步了同一份 `wavec.wave`，`ALGBENCH [31] fate_wavec_selfhost` 在系统内用 `/wavec.wave` 编译一段 79 字节的 Wave v2 源码并运行，输出 `8 14 6 8 8`，结果 `PASS`。
+
 ### Stage 2 — `wavec.wave` 覆盖完整语言（下一阶段）
 
 按“一个特性一个门禁”推进；每加一个特性，先加一个只能用该特性写的门禁程序，再让 `wavec.wave` 通过它并保持 B1==B2：

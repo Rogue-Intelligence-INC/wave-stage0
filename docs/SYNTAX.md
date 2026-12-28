@@ -23,6 +23,10 @@ emit expr
 byte(expr)
 putchar(expr)
 buf name size
+const NAME = expr
+struct Name { field: type ... }
+opgroup Name(params) { variant ... }
+fate { prefer(...) ... }
 poke(addr, val)
 poke32(addr, val)
 peek(addr)
@@ -143,3 +147,14 @@ data -> transform -> output
 
 `platform` `compat` `bridge` 进入操作系统桥。
 `blackhole` `MeshBrain` `MultiNova` `BaseForce` `TileQuattro` 仍拒绝。
+
+## Wave v2
+
+完整规格见 [`WAVE_V2_SPEC.md`](WAVE_V2_SPEC.md)。
+
+- 位运算：`&`、`|`、`^`、`<<`、`>>`（`>>` 为逻辑右移）。
+- `const NAME = expr`：编译期常量，可用于表达式和 `buf` 大小。
+- `struct Name { field: type ... }`：紧凑布局，生成 `Name.size` 与 `Name.field`。
+- `opgroup Name(params) { variant ... }`：生成 `Name.count`、`Name_select` 与 `Name`。
+- `fate { ... }`：作用域 Fate 帧，块首可写 `prefer` / `limit` / `observe` / `field`。
+- `mem.r8` / `mem.w8` / `mem.r32` / `mem.w32` / `mem.r64` / `mem.w64`、`io.out`、`io.byte`：既有内存与输出操作的规范别名。

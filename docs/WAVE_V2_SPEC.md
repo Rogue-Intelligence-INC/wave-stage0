@@ -153,3 +153,42 @@ These remain hard errors, with `file:line` and the symbol name:
 - a function name that collides with a top-level global, `buf`, or `const`
 
 Multi-clause rule functions (`fn name(...) ? cond -> expr` and `fn name(...) -> expr`) still append clauses in order.
+
+## Self-hosting compiler `wavec.wave`
+
+Phase 4 (`ad5a072`) updates the Wave-written compiler `wavec.wave`:
+
+- The linear-memory base is `0xE00000` (14,680,064), matching the expanded Wave v4 ABI code window.
+- It lexes and compiles the native bitwise operators `&`, `|`, `^`, `<<`, and `>>`, including single `&` and `|` alongside `&&` and `||`.
+- It supports compile-time `const` declarations and their use in expressions.
+- It supports the `mem.*` read/write aliases, including 32-bit and 64-bit loads and stores, and the `io.out` / `io.byte` aliases.
+- Capacities: 256 functions, 81,920 bytes of source, and 2,048 call sites.
+- `struct`, scoped `fate { ... }`, and `opgroup` are implemented in the stage-0 compiler (`wave0`); `wavec.wave` does not contain them.
+
+Fixed point, verified on 2026-12-28:
+
+`B1` and `B2` are byte-identical: 70,179 bytes, SHA256 `4112e7f14479810920acc75eba45c96d2b8a91c142f14d395d02627699bfa41f`. `B2` compiled and ran a Wave v2 program using `const`, native bitwise operators, `mem.r8/w8/r32/w32/r64/w64`, and `io.out/byte`.
+
+## In-OS compilation in Val-OS
+
+Valhalla `val-os` (`7538781`) ships the same `wavec.wave` and adds `ALGBENCH` benchmark `[31] fate_wavec_selfhost` in `val/app_runtime.wave`:
+
+1. Write a 79-byte Wave v2 source file, which declares `const A = 12` and `const B = 10` and prints `A & B`, `A | B`, `A ^ B`, `1 << 3`, and `32 >> 2`, to `/tmp/sh_src.wave` in the VFS.
+2. Run `/wavec.wave /tmp/sh_src.wave /tmp/sh_out.wave` inside Val-OS.
+3. Check that the 511-byte output starts with the `WAVE` magic and version 4.
+4. Run the output with `wave`; the program prints `8 14 6 8 8`.
+5. Remove the temporary source, output, and directory.
+
+Recorded result:
+
+    8 14 6 8 8   [31] fate_wavec_selfhost src= 79  wr= 0  cc= 0  out= 511  magic= 1  run= 0  mkdir= 0  inv= 0  ro= 1  used= 0  clean= 1  PASS
+
+The full Val-OS `build.ps1` and the five QEMU benchmarks (`RENDBENCH`, `APPBENCH`, `IMEBENCH`, `MODBENCH`, `ALGBENCH [1]`–`[31]`) passed with `EXCEPTIONS=0` and `LEFTOVER_PROCS=0`. Before that, the Val-OS hot paths in `val/hw.wave`, `val/sha256.wave`, `val/crypto_std.wave`, and `val/gpu_rtx.wave` were moved to the native bitwise operators (Valhalla `986785c`).
+
+## Regression programs
+
+Positive and negative programs for each phase live under `tests/`:
+
+- Phase 1: `tests/reg_wave2_p1_bitwise.wave`, `tests/reg_wave2_p1_const.wave`, `tests/reg_wave2_p1_negative/`
+- Phase 2: `tests/reg_wave2_p2_struct.wave`, `tests/reg_wave2_p2_intrinsics.wave`, `tests/reg_wave2_p2_negative/`
+- Phase 3: `tests/reg_wave2_p3_fate.wave`, `tests/reg_wave2_p3_opgroup.wave`, `tests/reg_wave2_p3_negative/`

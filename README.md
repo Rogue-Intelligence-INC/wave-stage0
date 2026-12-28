@@ -2,9 +2,21 @@
 
 Wave 是把组合规则转译为机器行为的语言。程序写意图与规则组合，编译器经 `lex/parse -> rewrite (9 个基础算子 + 框) -> derive (统一场选路 + x86-64 代码生成) -> emit` 直接产出二进制 **Wave 文件（v4）**（以及独立可运行的 `--elf`）。
 
-当前仓库是可运行的 Wave Stage 0 实现：动态 Fate 版本、静态整数版本、GPU、Tile 四池内存、数据库、管道、图形、本机操作系统桥，以及用 Wave 写的命令行系统（`system/cli.wave`）。Val OS 是自己的系统，当前源码在 [Valhalla/val-os](https://github.com/Rogue-Intelligence-INC/Valhalla/tree/main/val-os)。本仓库仍保留 `val/` 作为语言侧对照与门禁。规格见 [`SPEC.md`](SPEC.md)，手册见 [`docs/handbook.md`](docs/handbook.md)。
+当前仓库是可运行的 Wave Stage 0 实现：动态 Fate 版本、静态整数版本、GPU、Tile 四池内存、数据库、管道、图形、本机操作系统桥，以及用 Wave 写的命令行系统（`system/cli.wave`）。Val OS 是自己的系统，当前源码在 [Valhalla/val-os](https://github.com/Rogue-Intelligence-INC/Valhalla/tree/main/val-os)。本仓库仍保留 `val/` 作为语言侧对照与门禁。规格见 [`SPEC.md`](SPEC.md)，手册见 [`docs/handbook.md`](docs/handbook.md)。Wave v2 的语言扩展见 [`docs/WAVE_V2_SPEC.md`](docs/WAVE_V2_SPEC.md)。
 
 原始参考实现仍在 `Wave`、`wave-c`、`wave-bin`、`wave-asm`。本仓库不改那些树。
+
+## Wave v2
+
+Wave v2 在 Stage 0 编译器上增加以下语言能力，分四个阶段落地（`ee62324`、`94ddc8d`、`8fb9e30`、`ad5a072`）。完整规格见 [`docs/WAVE_V2_SPEC.md`](docs/WAVE_V2_SPEC.md)。
+
+- **原生位运算** `&`、`|`、`^`、`<<`、`>>`：动态、静态与 `--static --native-entry` 后端都生成真实的 x86-64 位运算指令。`>>` 是逻辑右移，移位次数按模 64 取值。优先级上 `<<` / `>>` 低于加减、高于比较，`&`、`^`、`|` 依次低于比较、高于 `&&`。
+- **编译期 `const`**：`const NAME = expr`，常量表达式可使用整数、算术、位运算、比较、已定义的常量以及 `Name.size` / `Name.field` / `Name.count`；常量可用于任意表达式和 `buf` 大小。
+- **紧凑布局 `struct`**：字段类型为 `u8`/`i8`/`byte`、`u16`/`i16`、`u32`/`i32`、`u64`/`i64`/`int`，也可为已定义的结构体或定长数组 `T[N]`。布局从偏移 0 顺序紧凑排列，不插入隐式填充；编译期生成 `Name.size`（总字节数）和 `Name.field`（字节偏移）。
+- **统一 intrinsic 注册表**：`src/intrinsic.{h,c}` 集中登记 intrinsic 名称、参数个数、效应类别（`pure` / `mem` / `io` / `sys` / `device` / `serial`）与顺序（`none` / `acq_rel` / `barrier`）。规范别名 `mem.r8`/`mem.w8`/`mem.r32`/`mem.w32`/`mem.r64`/`mem.w64`（以及 `mem.peek*` / `mem.poke*`）、`io.out`、`io.byte` 降到既有操作，旧关键字保持可用。`wave0 --list-intrinsics` 打印注册表。
+- **作用域 `fate { ... }`**：块首可写 `prefer(speed|quality|size|balanced)`、`limit(...)`、`observe(...)`、`field(i, e, r)`，降为 `OP_FRAME` 的 `FR_FATE` 帧；体内含设备、系统、IO 或串口效应时标记为 effect-pinned，表示 Fate 不得重排或丢弃这些效应。`fate on` / `fate off` 不变。
+- **一等 `opgroup`**：`opgroup Name(params) { variant ... }` 生成 `Name.count`、`Name_select(idx, params...)` 和 `Name(params...)`；每个变体必须是已定义函数。
+- **编译期符号防呆**：重复定义的块式 `fn`，以及函数与顶层全局变量、`buf`、`const`、`struct`、`opgroup` 等同名，都以 `file:line` 硬报错。多子句条件规则仍按顺序追加。
 
 ## 架构与核心特性
 
@@ -24,9 +36,9 @@ Wave 是把组合规则转译为机器行为的语言。程序写意图与规则
 本机用 Zig：
 
 ```
-zig cc -std=c11 -O2 -o wave0.exe src/main.c src/lex.c src/parse.c src/rewrite.c src/derive.c src/derive_s.c src/gpu_emit.c src/fate_emit.c src/tile_emit.c src/lang_emit.c src/runtime.c src/emit.c
+zig cc -std=c11 -O2 -o wave0.exe src/main.c src/lex.c src/parse.c src/rewrite.c src/derive.c src/derive_s.c src/gpu_emit.c src/fate_emit.c src/tile_emit.c src/lang_emit.c src/runtime.c src/emit.c src/intrinsic.c
 zig cc -target x86_64-linux-musl -static -fPIE -pie -std=c11 -O2 -o wave src/load.c src/lang_rt.c src/gpu_drv.c
-zig cc -target x86_64-linux-musl -static -fPIE -pie -std=c11 -O2 -o wave0 src/main.c src/lex.c src/parse.c src/rewrite.c src/derive.c src/derive_s.c src/gpu_emit.c src/fate_emit.c src/tile_emit.c src/lang_emit.c src/runtime.c src/emit.c
+zig cc -target x86_64-linux-musl -static -fPIE -pie -std=c11 -O2 -o wave0 src/main.c src/lex.c src/parse.c src/rewrite.c src/derive.c src/derive_s.c src/gpu_emit.c src/fate_emit.c src/tile_emit.c src/lang_emit.c src/runtime.c src/emit.c src/intrinsic.c
 zig cc -std=c11 -O2 -o wave_gpu.exe src/wave_gpu.c src/gpu_cuda.c
 zig cc -std=c11 -O2 -o wave_gpud.exe src/wave_gpud.c src/gpu_cuda.c -lws2_32
 zig cc -std=c11 -O2 -o wave_os.exe src/wave_os.c -luser32 -lgdi32
@@ -104,6 +116,9 @@ qemu-system-x86_64 -drive file=out/valos.img,format=raw,if=ide -boot c -m 128 -v
 | [`docs/handbook.md`](docs/handbook.md) | 完整手册（含 Val OS、CLI 与自举说明） |
 | [`docs/SYNTAX.md`](docs/SYNTAX.md) | 语法速查 |
 | [`docs/LANGUAGE_REFERENCE.md`](docs/LANGUAGE_REFERENCE.md) | 运行时接口、类型与线性内存布局 |
+| [`docs/WAVE_V2_SPEC.md`](docs/WAVE_V2_SPEC.md) | Wave v2：位运算、`const`、`struct`、intrinsic 注册表、作用域 `fate`、`opgroup`、符号防呆与自举覆盖 |
+| [`docs/BOOTSTRAP.md`](docs/BOOTSTRAP.md) | 自举编译路线与各阶段门禁 |
+| [`docs/MACHINE.md`](docs/MACHINE.md) | 用 Wave 生成机器映像、符号表与 ELF64 可重定位对象 |
 
 ## 门禁与验证状态
 
@@ -129,14 +144,19 @@ wave0.exe wavec.wave -o out/boot_c0.wave
 ./wave out/boot_b1.wave wavec.wave out/boot_b2.wave
 ```
 
-已验证 `out/boot_b1.wave` 与 `out/boot_b2.wave` 字节完全相同（2026-12-22，种子改为动态表结构、Loader 修复守护进程拉起等待后重跑）：
-- 大小：**57,121 字节**
-- SHA256：`d3bb6f037a0c6dc4a9c58fd72bf49ab229dc5814c94da8438d1a20d315ee7c33`
-- 历史值（2026-12-20）：53,524 字节，`1ABF7629…5351`
+Wave v2 阶段 4 把 `wavec.wave` 同步到 `0xE00000` 线性内存基址，加入原生位运算、`const` 与 `mem.*` / `io.*`（含 32/64 位读写），并把容量扩到 256 个函数、81,920 字节源码、2,048 个调用点。
+
+已验证 `out/boot_b1.wave` 与 `out/boot_b2.wave` 字节完全相同（2026-12-28，Wave v2 阶段 4 之后）：
+- 大小：**70,179 字节**
+- SHA256：`4112e7f14479810920acc75eba45c96d2b8a91c142f14d395d02627699bfa41f`
+- `B2` 编译并运行了同时使用 `const`、原生位运算和 `mem.*` / `io.*` 的 Wave v2 程序。
+- 历史值：2026-12-22 为 57,121 字节，`d3bb6f03…7c33`；2026-12-20 为 53,524 字节，`1ABF7629…5351`。
+
+Val-OS 端内编译：Valhalla `val-os` 的 `ALGBENCH` 基准 `[31] fate_wavec_selfhost` 在 Val-OS 内把一段 Wave v2 源码（79 字节，使用 `const` 与位运算）写入 VFS，调用卷上的 `/wavec.wave` 编译成 WAVE v4 文件（511 字节），再直接运行，程序输出 `8 14 6 8 8`，结束后删除临时文件。Valhalla `7538781` 上全量 `build.ps1` 与 5 组 QEMU 基准（`RENDBENCH`、`APPBENCH`、`IMEBENCH`、`MODBENCH`、`ALGBENCH [1]`–`[31]`）全部通过，`EXCEPTIONS=0`。
 
 ## 当前范围与后续路线
 
-- **已落地**：完整 Stage 0 语言与动态/静态编译器、独立 `--elf`、本机操作系统桥、`system/cli.wave`、Wave 写的 Val OS 命令行与 Fate 引导、VALVOL2 自有卷、QEMU 裸机 BIOS 引导、Wave 写的网络/USB/音频/附属磁盘驱动、底座常驻 GPU 会话，以及整数子集自举不动点 `B1 == B2`。
+- **已落地**：完整 Stage 0 语言与动态/静态编译器、独立 `--elf`、本机操作系统桥、`system/cli.wave`、Wave 写的 Val OS 命令行与 Fate 引导、VALVOL2 自有卷、QEMU 裸机 BIOS 引导、Wave 写的网络/USB/音频/附属磁盘驱动、底座常驻 GPU 会话，整数子集自举不动点 `B1 == B2`，以及 Wave v2（原生位运算、`const`、`struct`、统一 intrinsic 注册表、作用域 `fate { ... }`、`opgroup`、符号防呆），其中 `wavec.wave` 已支持 Wave v2 的位运算、`const` 与 `mem.*` / `io.*` 并在 Val-OS 内完成编译与运行。
 - **已知限制 / 下一阶段**：
   - `wavec.wave` 当前覆盖整数子集，尚未覆盖浮点/字符串值/数组/对象等完整动态语言特性（Stage 2 目标）。
   - `--pe` / `--macho` 导出目前为实验性格式导出（生成代码仍为 Linux x86-64 syscall，尚未做跨平台 ABI/入口适配）。
