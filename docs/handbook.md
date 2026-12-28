@@ -334,7 +334,7 @@ wave0.exe wavec.wave -o out/boot_c0.wave
 ./wave out/boot_b1.wave wavec.wave out/boot_b2.wave
 ```
 
-`out/boot_b1.wave` 与 `out/boot_b2.wave` 字节完全相同。Wave v2 阶段 4（2026-12-28）之后为 70,179 字节，SHA256 `4112e7f14479810920acc75eba45c96d2b8a91c142f14d395d02627699bfa41f`；历史值为 2026-12-22 的 57,121 字节（`d3bb6f03…7c33`）与 2026-12-20 的 53,524 字节（`1ABF7629…5351`）。完整动态语言自举为 Stage 2 目标，路线见 [`BOOTSTRAP.md`](BOOTSTRAP.md)。
+`out/boot_b1.wave` 与 `out/boot_b2.wave` 字节完全相同。Wave v2 全语法自举（2026-12-29，含 `struct`、作用域 `fate { ... }` 与 `opgroup`）之后为 90,442 字节，SHA256 `833b365e0aab5e49e6762f2137d7a57686ca43b18b624f660f0faaff50cbc68e`；历史值为 2026-12-28 阶段 4 的 70,179 字节（`4112e7f1…bfa41f`）、2026-12-22 的 57,121 字节（`d3bb6f03…7c33`）与 2026-12-20 的 53,524 字节（`1ABF7629…5351`）。完整动态语言自举为 Stage 2 目标，路线见 [`BOOTSTRAP.md`](BOOTSTRAP.md)。
 
 ---
 

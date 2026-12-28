@@ -28,13 +28,13 @@ hello assign prec when loop fn rule fact peek buf outnum file
 
 历史记录（README）：53,524 字节，SHA256 `1ABF7629…5351`。2026-12-22 重跑（种子动态表结构 + Loader 拉起修复后）：57,121 字节，SHA256 `d3bb6f03…7c33`，B1==B2 仍成立。每改一次 `wavec.wave` 或种子，必须重跑这条链并更新记录；B1≠B2 时先查 `wavec.wave`，不就种子改行为迁就。
 
-### Wave v2 同步（2026-12-28，已落地）
+### Wave v2 全语法自举（2026-12-29，已落地）
 
-Wave v2 阶段 4（`ad5a072`）把 `wavec.wave` 同步到 `0xE00000` 线性内存基址，并加入原生位运算（`& | ^ << >>`）、`const` 与 `mem.*` / `io.*`（含 32/64 位读写）。容量：256 个函数、81,920 字节源码、2,048 个调用点。`struct`、作用域 `fate { ... }` 与 `opgroup` 目前只在种子编译器 `wave0` 中实现。
+继阶段 4（`ad5a072`，`0xE00000` 基址 + 位运算/`const`/`mem.*`/`io.*`，70,179 字节）之后，`wavec.wave` 已补齐 Wave v2 剩余全部 3 项语法：紧凑 `struct`（`Name.size` / `Name.field`、嵌套结构体与定长数组 `T[N]`、`buf` 常量表达式大小）、作用域 `fate { prefer(...); limit(...); observe(...); field(...); ... }` 与一等 `opgroup`（`Name.count` / `Name_select` / `Name`），并补齐 `;` 分隔与裸 `peek32/64` / `poke32/64`。同时移除了 384 KiB `tname` 缓冲（标识符直接引用 `src` 偏移），容量提升至 256 个函数、131,072 字节源码、32,768 个 token、131,072 字节代码与 2,048 个调用点。
 
-- 不动点：`B1 == B2`，70,179 字节，SHA256 `4112e7f14479810920acc75eba45c96d2b8a91c142f14d395d02627699bfa41f`。
-- `B2` 编译并运行了使用 `const`、原生位运算、`mem.r8/w8/r32/w32/r64/w64` 与 `io.out/byte` 的 Wave v2 程序。
-- Val-OS 端内：Valhalla `val-os`（`7538781`）同步了同一份 `wavec.wave`，`ALGBENCH [31] fate_wavec_selfhost` 在系统内用 `/wavec.wave` 编译一段 79 字节的 Wave v2 源码并运行，输出 `8 14 6 8 8`，结果 `PASS`。
+- 不动点：`B1 == B2`，90,442 字节，SHA256 `833b365e0aab5e49e6762f2137d7a57686ca43b18b624f660f0faaff50cbc68e`。
+- `B2` 编译并运行了 `reg_wave2_p1_const`、`reg_wave2_p2_struct`、`reg_wave2_p2_intrinsics`、`reg_wave2_p3_fate`、`reg_wave2_p3_opgroup` 及综合测试 `tests/reg_wave2_selfhost.wave`，输出与 `wave0` 完全一致。
+- Val-OS 端内：Valhalla `val-os` 同步了同一份 `wavec.wave`，`ALGBENCH [31] fate_wavec_selfhost` 在系统内用 `/wavec.wave` 编译一段 302 字节的 Wave v2 源码（含 `struct`、`const`、`opgroup`、作用域 `fate { ... }`、原生位运算与 `io.out`）并运行，产出 1,410 字节，输出 `8 4 2 8 14 6 8 8`，结果 `PASS`；全量 5 组 QEMU 基准（含 `[32]`）全部 `PASS`，`EXCEPTIONS=0`，`LEFTOVER_PROCS=0`。
 
 ### Stage 2 — `wavec.wave` 覆盖完整语言（下一阶段）
 

@@ -144,19 +144,18 @@ wave0.exe wavec.wave -o out/boot_c0.wave
 ./wave out/boot_b1.wave wavec.wave out/boot_b2.wave
 ```
 
-Wave v2 阶段 4 把 `wavec.wave` 同步到 `0xE00000` 线性内存基址，加入原生位运算、`const` 与 `mem.*` / `io.*`（含 32/64 位读写），并把容量扩到 256 个函数、81,920 字节源码、2,048 个调用点。
+Wave v2 阶段 4 与全语法自举升级把 `wavec.wave` 同步到 `0xE00000` 线性内存基址，完整覆盖 Wave v2 全部语法：原生位运算（`& | ^ << >>`）、`const`、紧凑 `struct`（`Name.size` / `Name.field`、嵌套结构体与定长数组 `T[N]`、`buf` 常量表达式大小）、`mem.*` / `io.*`（及裸 `peek32/64` / `poke32/64`）、作用域 `fate { prefer(...); limit(...); observe(...); field(...); ... }` 与一等 `opgroup`（`Name.count` / `Name_select` / `Name`）；同时去掉了 384 KiB `tname` 冗余缓冲，把容量扩到 256 个函数、131,072 字节源码、32,768 个 token、131,072 字节代码缓冲与 2,048 个调用点。
 
-已验证 `out/boot_b1.wave` 与 `out/boot_b2.wave` 字节完全相同（2026-12-28，Wave v2 阶段 4 之后）：
-- 大小：**70,179 字节**
-- SHA256：`4112e7f14479810920acc75eba45c96d2b8a91c142f14d395d02627699bfa41f`
-- `B2` 编译并运行了同时使用 `const`、原生位运算和 `mem.*` / `io.*` 的 Wave v2 程序。
-- 历史值：2026-12-22 为 57,121 字节，`d3bb6f03…7c33`；2026-12-20 为 53,524 字节，`1ABF7629…5351`。
+已验证 `out/boot_b1.wave` 与 `out/boot_b2.wave` 字节完全相同（2026-12-29，Wave v2 全语法自举）：
+- 大小：**90,442 字节**
+- SHA256：`833b365e0aab5e49e6762f2137d7a57686ca43b18b624f660f0faaff50cbc68e`
+- `B2` 编译并运行了全部 Wave v2 回归测试（`reg_wave2_p1_const`、`reg_wave2_p2_struct`、`reg_wave2_p2_intrinsics`、`reg_wave2_p3_fate`、`reg_wave2_p3_opgroup` 以及综合测试 `tests/reg_wave2_selfhost.wave`），输出与 `wave0` 完全一致。
 
-Val-OS 端内编译：Valhalla `val-os` 的 `ALGBENCH` 基准 `[31] fate_wavec_selfhost` 在 Val-OS 内把一段 Wave v2 源码（79 字节，使用 `const` 与位运算）写入 VFS，调用卷上的 `/wavec.wave` 编译成 WAVE v4 文件（511 字节），再直接运行，程序输出 `8 14 6 8 8`，结束后删除临时文件。Valhalla `7538781` 上全量 `build.ps1` 与 5 组 QEMU 基准（`RENDBENCH`、`APPBENCH`、`IMEBENCH`、`MODBENCH`、`ALGBENCH [1]`–`[31]`）全部通过，`EXCEPTIONS=0`。
+Val-OS 端内编译：Valhalla `val-os` 的 `ALGBENCH` 基准 `[31] fate_wavec_selfhost` 在 Val-OS 内把一段 Wave v2 源码（302 字节，使用 `struct`、`const`、`opgroup`、作用域 `fate { ... }`、原生位运算与 `io.out`）写入 VFS，调用卷上的 `/wavec.wave` 编译成 WAVE v4 文件（1,410 字节），再直接运行，程序输出 `8 4 2 8 14 6 8 8`，结束后删除临时文件。全量 `build.ps1` 与 5 组 QEMU 基准（`RENDBENCH`、`APPBENCH`、`IMEBENCH`、`MODBENCH`、`ALGBENCH [1]`–`[32]`）全部通过，`EXCEPTIONS=0`，`LEFTOVER_PROCS=0`。
 
 ## 当前范围与后续路线
 
-- **已落地**：完整 Stage 0 语言与动态/静态编译器、独立 `--elf`、本机操作系统桥、`system/cli.wave`、Wave 写的 Val OS 命令行与 Fate 引导、VALVOL2 自有卷、QEMU 裸机 BIOS 引导、Wave 写的网络/USB/音频/附属磁盘驱动、底座常驻 GPU 会话，整数子集自举不动点 `B1 == B2`，以及 Wave v2（原生位运算、`const`、`struct`、统一 intrinsic 注册表、作用域 `fate { ... }`、`opgroup`、符号防呆），其中 `wavec.wave` 已支持 Wave v2 的位运算、`const` 与 `mem.*` / `io.*` 并在 Val-OS 内完成编译与运行。
+- **已落地**：完整 Stage 0 语言与动态/静态编译器、独立 `--elf`、本机操作系统桥、`system/cli.wave`、Wave 写的 Val OS 命令行与 Fate 引导、VALVOL2 自有卷、QEMU 裸机 BIOS 引导、Wave 写的网络/USB/音频/附属磁盘驱动、底座常驻 GPU 会话，整数子集自举不动点 `B1 == B2`，以及 Wave v2（原生位运算、`const`、`struct`、统一 intrinsic 注册表、作用域 `fate { ... }`、`opgroup`、符号防呆），其中 `wavec.wave` 已完整自举 Wave v2 全部语法（含 `struct`、作用域 `fate { ... }` 与 `opgroup`）并在 Val-OS 内完成编译与运行。
 - **已知限制 / 下一阶段**：
   - `wavec.wave` 当前覆盖整数子集，尚未覆盖浮点/字符串值/数组/对象等完整动态语言特性（Stage 2 目标）。
   - `--pe` / `--macho` 导出目前为实验性格式导出（生成代码仍为 Linux x86-64 syscall，尚未做跨平台 ABI/入口适配）。

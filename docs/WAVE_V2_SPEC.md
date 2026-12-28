@@ -156,34 +156,36 @@ Multi-clause rule functions (`fn name(...) ? cond -> expr` and `fn name(...) -> 
 
 ## Self-hosting compiler `wavec.wave`
 
-Phase 4 (`ad5a072`) updates the Wave-written compiler `wavec.wave`:
+Phase 4 (`ad5a072`) and the Wave v2 full self-hosting upgrade update the Wave-written compiler `wavec.wave` to cover the entire Wave v2 syntax:
 
 - The linear-memory base is `0xE00000` (14,680,064), matching the expanded Wave v4 ABI code window.
-- It lexes and compiles the native bitwise operators `&`, `|`, `^`, `<<`, and `>>`, including single `&` and `|` alongside `&&` and `||`.
-- It supports compile-time `const` declarations and their use in expressions.
-- It supports the `mem.*` read/write aliases, including 32-bit and 64-bit loads and stores, and the `io.out` / `io.byte` aliases.
-- Capacities: 256 functions, 81,920 bytes of source, and 2,048 call sites.
-- `struct`, scoped `fate { ... }`, and `opgroup` are implemented in the stage-0 compiler (`wave0`); `wavec.wave` does not contain them.
+- It lexes and compiles the native bitwise operators `&`, `|`, `^`, `<<`, and `>>` (including single `&` and `|` alongside `&&` and `||`) and `;` separators.
+- It supports compile-time `const` declarations (including unary `+`/`-`, bitwise ops, comparisons, and `Name.size` / `Name.field` / `Name.count`) and `buf` sizes via constant expressions.
+- It supports packed compile-time `struct` declarations (scalar types, nested structs, and fixed arrays `T[N]`) generating `Name.size` and `Name.field`.
+- It supports the `mem.*` read/write aliases (including 32-bit and 64-bit loads and stores), bare `peek32/64` and `poke32/64`, and the `io.out` / `io.byte` aliases.
+- It supports scoped `fate { ... }` blocks with optional `prefer(speed|quality|size|balanced)`, `limit(...)`, `observe(...)`, and `field(i, e, r)` directives, including nested scopes.
+- It supports first-class `opgroup Name(params...) { variants... }` generating `Name.count`, `Name_select(idx, params...)` (with variant-0 fallback), and `Name(params...)`.
+- Capacities: 256 functions, 131,072 bytes of source, 32,768 tokens (identifier text indexed directly into `src`, removing the old 384 KiB `tname` buffer), 131,072 bytes of machine code, and 2,048 call sites.
 
-Fixed point, verified on 2026-12-28:
+Fixed point, verified on 2026-12-29:
 
-`B1` and `B2` are byte-identical: 70,179 bytes, SHA256 `4112e7f14479810920acc75eba45c96d2b8a91c142f14d395d02627699bfa41f`. `B2` compiled and ran a Wave v2 program using `const`, native bitwise operators, `mem.r8/w8/r32/w32/r64/w64`, and `io.out/byte`.
+`B1` and `B2` are byte-identical: 90,442 bytes, SHA256 `833b365e0aab5e49e6762f2137d7a57686ca43b18b624f660f0faaff50cbc68e`. `B2` compiled and ran `reg_wave2_p1_const`, `reg_wave2_p2_struct`, `reg_wave2_p2_intrinsics`, `reg_wave2_p3_fate`, `reg_wave2_p3_opgroup`, and the combined `tests/reg_wave2_selfhost.wave` program with output identical to `wave0`.
 
 ## In-OS compilation in Val-OS
 
-Valhalla `val-os` (`7538781`) ships the same `wavec.wave` and adds `ALGBENCH` benchmark `[31] fate_wavec_selfhost` in `val/app_runtime.wave`:
+Valhalla `val-os` ships the same `wavec.wave` (with `use bare/layout` and `syscall.hw`) and runs `ALGBENCH` benchmark `[31] fate_wavec_selfhost` in `val/app_runtime.wave`:
 
-1. Write a 79-byte Wave v2 source file, which declares `const A = 12` and `const B = 10` and prints `A & B`, `A | B`, `A ^ B`, `1 << 3`, and `32 >> 2`, to `/tmp/sh_src.wave` in the VFS.
+1. Write a 302-byte Wave v2 source file—exercising `struct S { a: u32; b: u8[4] }`, `const A = 12`, `const B = 10`, `opgroup G(x, y) { f0; f1 }`, scoped `fate { prefer(speed); limit(64); ... }`, native bitwise operators, and `io.out`—to `/tmp/sh_src.wave` in the VFS.
 2. Run `/wavec.wave /tmp/sh_src.wave /tmp/sh_out.wave` inside Val-OS.
-3. Check that the 511-byte output starts with the `WAVE` magic and version 4.
-4. Run the output with `wave`; the program prints `8 14 6 8 8`.
+3. Check that the 1,410-byte output starts with the `WAVE` magic and version 4.
+4. Run the output with `wave`; the program prints `8 4 2 8 14 6 8 8`.
 5. Remove the temporary source, output, and directory.
 
 Recorded result:
 
-    8 14 6 8 8   [31] fate_wavec_selfhost src= 79  wr= 0  cc= 0  out= 511  magic= 1  run= 0  mkdir= 0  inv= 0  ro= 1  used= 0  clean= 1  PASS
+    8 4 2 8 14 6 8 8   [31] fate_wavec_selfhost src= 302  wr= 0  cc= 0  out= 1410  magic= 1  run= 0  mkdir= 0  inv= 0  ro= 1  used= 0  clean= 1  PASS
 
-The full Val-OS `build.ps1` and the five QEMU benchmarks (`RENDBENCH`, `APPBENCH`, `IMEBENCH`, `MODBENCH`, `ALGBENCH [1]`–`[31]`) passed with `EXCEPTIONS=0` and `LEFTOVER_PROCS=0`. Before that, the Val-OS hot paths in `val/hw.wave`, `val/sha256.wave`, `val/crypto_std.wave`, and `val/gpu_rtx.wave` were moved to the native bitwise operators (Valhalla `986785c`).
+The full Val-OS `build.ps1` and the five QEMU benchmarks (`RENDBENCH`, `APPBENCH`, `IMEBENCH`, `MODBENCH`, `ALGBENCH [1]`–`[32]`) passed with `EXCEPTIONS=0` and `LEFTOVER_PROCS=0`. Before that, the Val-OS hot paths in `val/hw.wave`, `val/sha256.wave`, `val/crypto_std.wave`, and `val/gpu_rtx.wave` were moved to the native bitwise operators (Valhalla `986785c`).
 
 ## Regression programs
 
@@ -192,3 +194,4 @@ Positive and negative programs for each phase live under `tests/`:
 - Phase 1: `tests/reg_wave2_p1_bitwise.wave`, `tests/reg_wave2_p1_const.wave`, `tests/reg_wave2_p1_negative/`
 - Phase 2: `tests/reg_wave2_p2_struct.wave`, `tests/reg_wave2_p2_intrinsics.wave`, `tests/reg_wave2_p2_negative/`
 - Phase 3: `tests/reg_wave2_p3_fate.wave`, `tests/reg_wave2_p3_opgroup.wave`, `tests/reg_wave2_p3_negative/`
+- Self-hosting combined: `tests/reg_wave2_selfhost.wave`

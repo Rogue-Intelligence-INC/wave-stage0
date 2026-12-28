@@ -1,12 +1,11 @@
 # wavec.wave — Wave self-host compiler
 # usage: wavec in.wave out.wave
 
-buf src 81920
-buf tokk 16384
-buf tlen 16384
-buf tival 131072
-buf tname 393216
-buf code 98304
+buf src 131072
+buf tokk 32768
+buf tlen 32768
+buf tival 262144
+buf code 131072
 buf ro 8192
 buf pool 16384
 buf gnm 3072
@@ -38,6 +37,10 @@ nl = 0
 nf = 0
 nc = 0
 nk = 0
+nst = 0
+nsf = 0
+nog = 0
+nogv = 0
 ns = 0
 in_fn = 0
 loop_d = 0
@@ -102,7 +105,7 @@ fn store64 base i v {
 }
 
 fn e8 b {
-    when code_n >= 98304 { fail(10) }
+    when code_n >= 131072 { fail(10) }
     code[code_n] = u8(b)
     code_n = code_n + 1
 }
@@ -184,7 +187,7 @@ fn src_at(i) ? i >= src_n -> 0
 fn src_at(i) -> src[i]
 
 fn add_tok k v n {
-    when ntok >= 16384 { fail(12) }
+    when ntok >= 32768 { fail(12) }
     tokk[ntok] = k
     tlen[ntok] = n
     store64(tival, ntok, v)
@@ -228,19 +231,15 @@ fn lex {
         }
         otherwise {
             when is_alpha(c) {
+                start = p
                 n = 0
-                base = ntok
                 loop {
                     c = src_at(p)
                     when is_alnum(c) == 0 { break }
-                    when n < 22 {
-                        tname[base * 24 + n] = c
-                        n = n + 1
-                    }
+                    when n < 22 { n = n + 1 }
                     p = p + 1
                 }
-                tname[base * 24 + n] = 0
-                add_tok(2, 0, n)
+                add_tok(2, start, n)
             }
             otherwise {
                 when is_digit(c) {
@@ -445,7 +444,10 @@ fn lex {
                                                                                                         }
                                                                                                         otherwise {
                                                                                                             when c == 94 { add_tok(30, 0, 0) }
-                                                                                                            otherwise { fail(17) }
+                                                                                                            otherwise {
+                                                                                                                when c == 59 { add_tok(35, 0, 0) }
+                                                                                                                otherwise { fail(17) }
+                                                                                                            }
                                                                                                         }
                                                                                                     }
                                                                                                 }
@@ -489,8 +491,11 @@ fn tln {
 
 fn skip_nl {
     loop {
-        when kind() != 1 { break }
-        ti = ti + 1
+        when kind() == 1 { ti = ti + 1 }
+        otherwise {
+            when kind() == 35 { ti = ti + 1 }
+            otherwise { break }
+        }
     }
 }
 
@@ -512,9 +517,10 @@ fn name_eq aoff alen boff blen {
 fn copy_tok dst {
     i = 0
     n = tln()
+    base = tval()
     loop {
         when i >= n { break }
-        poke(dst + i, tname[ti * 24 + i])
+        poke(dst + i, src[base + i])
         i = i + 1
     }
     poke(dst + n, 0)
@@ -522,7 +528,7 @@ fn copy_tok dst {
 }
 
 fn tok_ch i {
-    -> tname[ti * 24 + i]
+    -> src[tval() + i]
 }
 
 fn kw2 a b {
@@ -1070,6 +1076,611 @@ fn pop_args n {
 buf kst 3072
 buf ksv 1024
 buf mnm 32
+buf stnm 768
+buf stsz 256
+buf stf0 256
+buf stfn 256
+buf sfnm 6144
+buf sfoff 2048
+buf tnm 32
+buf ognm 384
+buf ognp 128
+buf ognv 128
+buf ogv0 128
+buf ogv 3072
+
+fn kw6 a b c d e f {
+    when tln() != 6 { -> 0 }
+    when tok_ch(0) != a { -> 0 }
+    when tok_ch(1) != b { -> 0 }
+    when tok_ch(2) != c { -> 0 }
+    when tok_ch(3) != d { -> 0 }
+    when tok_ch(4) != e { -> 0 }
+    when tok_ch(5) != f { -> 0 }
+    -> 1
+}
+
+fn kw_struct { -> kw6(115, 116, 114, 117, 99, 116) }
+fn kw_peek32 { -> kw6(112, 101, 101, 107, 51, 50) }
+fn kw_peek64 { -> kw6(112, 101, 101, 107, 54, 52) }
+fn kw_poke32 { -> kw6(112, 111, 107, 101, 51, 50) }
+fn kw_poke64 { -> kw6(112, 111, 107, 101, 54, 52) }
+
+fn kw_opgroup {
+    when tln() != 7 { -> 0 }
+    when tok_ch(0) != 111 { -> 0 }
+    when tok_ch(1) != 112 { -> 0 }
+    when tok_ch(2) != 103 { -> 0 }
+    when tok_ch(3) != 114 { -> 0 }
+    when tok_ch(4) != 111 { -> 0 }
+    when tok_ch(5) != 117 { -> 0 }
+    when tok_ch(6) != 112 { -> 0 }
+    -> 1
+}
+
+fn meth5 a b c d e {
+    when mnm[23] != 5 { -> 0 }
+    when mnm[0] != a { -> 0 }
+    when mnm[1] != b { -> 0 }
+    when mnm[2] != c { -> 0 }
+    when mnm[3] != d { -> 0 }
+    when mnm[4] != e { -> 0 }
+    -> 1
+}
+
+fn find_struct off n {
+    i = 0
+    loop {
+        when i >= nst { break }
+        when name_eq(stnm + i * 24, stnm[i * 24 + 23], off, n) { -> i }
+        i = i + 1
+    }
+    -> 0 - 1
+}
+
+fn find_opgroup off n {
+    i = 0
+    loop {
+        when i >= nog { break }
+        when name_eq(ognm + i * 24, ognm[i * 24 + 23], off, n) { -> i }
+        i = i + 1
+    }
+    -> 0 - 1
+}
+
+fn is_word4 off n a b c d {
+    when n != 4 { -> 0 }
+    when peek(off) != a { -> 0 }
+    when peek(off + 1) != b { -> 0 }
+    when peek(off + 2) != c { -> 0 }
+    when peek(off + 3) != d { -> 0 }
+    -> 1
+}
+
+fn scalar_sz off n {
+    when n == 2 {
+        when peek(off + 1) == 56 {
+            c = peek(off)
+            when c == 117 { -> 1 }
+            when c == 105 { -> 1 }
+        }
+        -> 0
+    }
+    when n == 3 {
+        c = peek(off)
+        c1 = peek(off + 1)
+        c2 = peek(off + 2)
+        when c == 105 {
+            when c1 == 110 {
+                when c2 == 116 { -> 8 }
+            }
+        }
+        when c == 117 {
+            when c1 == 49 {
+                when c2 == 54 { -> 2 }
+            }
+            when c1 == 51 {
+                when c2 == 50 { -> 4 }
+            }
+            when c1 == 54 {
+                when c2 == 52 { -> 8 }
+            }
+        }
+        when c == 105 {
+            when c1 == 49 {
+                when c2 == 54 { -> 2 }
+            }
+            when c1 == 51 {
+                when c2 == 50 { -> 4 }
+            }
+            when c1 == 54 {
+                when c2 == 52 { -> 8 }
+            }
+        }
+        -> 0
+    }
+    when is_word4(off, n, 98, 121, 116, 101) { -> 1 }
+    -> 0
+}
+
+fn struct_member si moff mlen {
+    when is_word4(moff, mlen, 115, 105, 122, 101) {
+        -> load64(stsz, si)
+    }
+    f0 = load64(stf0, si)
+    fn_c = load64(stfn, si)
+    i = 0
+    loop {
+        when i >= fn_c { break }
+        fi = f0 + i
+        when name_eq(sfnm + fi * 24, sfnm[fi * 24 + 23], moff, mlen) {
+            -> load64(sfoff, fi)
+        }
+        i = i + 1
+    }
+    fail(71)
+    -> 0
+}
+
+fn skip_sep {
+    loop {
+        k = kind()
+        when k == 1 { next() }
+        otherwise {
+            when k == 23 { next() }
+            otherwise {
+                when k == 35 { next() }
+                otherwise { break }
+            }
+        }
+    }
+}
+
+fn parse_const_decl {
+    next()
+    when kind() != 2 { fail(68) }
+    n = copy_nm()
+    next()
+    expect(10)
+    save_nm(lhs, n)
+    v = ce_bitor()
+    n = restore_nm(lhs)
+    when find_const(nm, n) >= 0 { fail(72) }
+    when find_struct(nm, n) >= 0 { fail(72) }
+    when find_opgroup(nm, n) >= 0 { fail(72) }
+    add_const(nm, n, v)
+    -> 0
+}
+
+fn parse_struct_decl {
+    next()
+    when kind() != 2 { fail(72) }
+    sn = copy_tok(tnm)
+    next()
+    when find_struct(tnm, sn) >= 0 { fail(72) }
+    when find_const(tnm, sn) >= 0 { fail(72) }
+    when find_opgroup(tnm, sn) >= 0 { fail(72) }
+    when nst >= 32 { fail(73) }
+    expect(21)
+    si = nst
+    i = 0
+    loop {
+        when i >= sn { break }
+        stnm[si * 24 + i] = tnm[i]
+        i = i + 1
+    }
+    stnm[si * 24 + 23] = sn
+    f0 = nsf
+    nfld = 0
+    cur = 0
+    loop {
+        skip_sep()
+        when kind() == 22 { break }
+        when kind() != 2 { fail(74) }
+        fl = copy_nm()
+        next()
+        when is_word4(nm, fl, 115, 105, 122, 101) { fail(75) }
+        j = 0
+        loop {
+            when j >= nfld { break }
+            fi = f0 + j
+            when name_eq(sfnm + fi * 24, sfnm[fi * 24 + 23], nm, fl) { fail(75) }
+            j = j + 1
+        }
+        expect(24)
+        when kind() != 2 { fail(76) }
+        tl = copy_tok(mnm)
+        next()
+        elem = scalar_sz(mnm, tl)
+        when elem == 0 {
+            nsi = find_struct(mnm, tl)
+            when nsi < 0 { fail(76) }
+            elem = load64(stsz, nsi)
+        }
+        cnt = 1
+        when kind() == 19 {
+            save_nm(lhs, fl)
+            next()
+            cnt = ce_bitor()
+            expect(20)
+            when cnt <= 0 { fail(77) }
+            fl = restore_nm(lhs)
+        }
+        when nsf >= 256 { fail(78) }
+        j = 0
+        loop {
+            when j >= fl { break }
+            sfnm[nsf * 24 + j] = nm[j]
+            j = j + 1
+        }
+        sfnm[nsf * 24 + 23] = fl
+        store64(sfoff, nsf, cur)
+        nsf = nsf + 1
+        nfld = nfld + 1
+        cur = cur + elem * cnt
+    }
+    expect(22)
+    store64(stsz, si, cur)
+    store64(stf0, si, f0)
+    store64(stfn, si, nfld)
+    nst = nst + 1
+    -> 0
+}
+
+fn parse_opgroup_decl {
+    next()
+    when kind() != 2 { fail(80) }
+    ogn = copy_tok(tnm)
+    next()
+    when find_opgroup(tnm, ogn) >= 0 { fail(80) }
+    when find_struct(tnm, ogn) >= 0 { fail(80) }
+    when find_const(tnm, ogn) >= 0 { fail(80) }
+    when nog >= 16 { fail(81) }
+    gi = nog
+    i = 0
+    loop {
+        when i >= ogn { break }
+        ognm[gi * 24 + i] = tnm[i]
+        i = i + 1
+    }
+    ognm[gi * 24 + 23] = ogn
+    p_cnt = 0
+    when kind() == 17 {
+        next()
+        when kind() != 18 {
+            loop {
+                when kind() != 2 { fail(82) }
+                when p_cnt >= 5 { fail(82) }
+                p_cnt = p_cnt + 1
+                next()
+                when kind() == 23 { next() }
+                otherwise { break }
+            }
+        }
+        expect(18)
+    }
+    expect(21)
+    v0 = nogv
+    vc = 0
+    loop {
+        skip_sep()
+        when kind() == 22 { break }
+        when kind() != 2 { fail(83) }
+        when nogv >= 128 { fail(83) }
+        vl = copy_nm()
+        next()
+        j = 0
+        loop {
+            when j >= vl { break }
+            ogv[nogv * 24 + j] = nm[j]
+            j = j + 1
+        }
+        ogv[nogv * 24 + 23] = vl
+        nogv = nogv + 1
+        vc = vc + 1
+    }
+    expect(22)
+    when vc < 1 { fail(83) }
+    store64(ognp, gi, p_cnt)
+    store64(ognv, gi, vc)
+    store64(ogv0, gi, v0)
+    nog = nog + 1
+    -> 0
+}
+
+fn mov_reg_to_rax i {
+    when i == 0 {
+        e8(72)
+        e8(137)
+        e8(248)
+        -> 0
+    }
+    when i == 1 {
+        e8(72)
+        e8(137)
+        e8(240)
+        -> 0
+    }
+    when i == 2 {
+        e8(72)
+        e8(137)
+        e8(208)
+        -> 0
+    }
+    when i == 3 {
+        e8(72)
+        e8(137)
+        e8(200)
+        -> 0
+    }
+    when i == 4 {
+        e8(76)
+        e8(137)
+        e8(192)
+        -> 0
+    }
+    e8(76)
+    e8(137)
+    e8(200)
+    -> 0
+}
+
+fn emit_opgroups {
+    gi = 0
+    loop {
+        when gi >= nog { break }
+        ogn = ognm[gi * 24 + 23]
+        p_cnt = load64(ognp, gi)
+        vc = load64(ognv, gi)
+        v0 = load64(ogv0, gi)
+        v = 0
+        loop {
+            when v >= vc { break }
+            vi = v0 + v
+            when find_fn(ogv + vi * 24, ogv[vi * 24 + 23]) < 0 { fail(85) }
+            v = v + 1
+        }
+        i = 0
+        loop {
+            when i >= ogn { break }
+            tnm[i] = ognm[gi * 24 + i]
+            i = i + 1
+        }
+        slen = ogn
+        when slen < 22 {
+            tnm[slen] = 95
+            slen = slen + 1
+        }
+        when slen < 22 {
+            tnm[slen] = 115
+            slen = slen + 1
+        }
+        when slen < 22 {
+            tnm[slen] = 101
+            slen = slen + 1
+        }
+        when slen < 22 {
+            tnm[slen] = 108
+            slen = slen + 1
+        }
+        when slen < 22 {
+            tnm[slen] = 101
+            slen = slen + 1
+        }
+        when slen < 22 {
+            tnm[slen] = 99
+            slen = slen + 1
+        }
+        when slen < 22 {
+            tnm[slen] = 116
+            slen = slen + 1
+        }
+        when find_fn(tnm, slen) >= 0 { fail(84) }
+        when find_fn(ognm + gi * 24, ogn) >= 0 { fail(84) }
+
+        add_fn(tnm, slen)
+        in_fn = 1
+        nl = 0
+        nret = 0
+        emit_prologue()
+        i = 0
+        loop {
+            when i > p_cnt { break }
+            mov_reg_to_rax(i)
+            store_local(i)
+            i = i + 1
+        }
+        v = 0
+        loop {
+            when v >= vc { break }
+            load_local(0)
+            mov_rbx_rax()
+            mov_rax_imm(v)
+            e8(72)
+            e8(57)
+            e8(195)
+            e8(15)
+            e8(133)
+            jne_at = here()
+            e32(0)
+            j = 0
+            loop {
+                when j >= p_cnt { break }
+                load_local(j + 1)
+                push_rax()
+                j = j + 1
+            }
+            pop_args(p_cnt)
+            vi = v0 + v
+            e8(232)
+            add_call(here(), ogv + vi * 24, ogv[vi * 24 + 23], 0)
+            e32(0)
+            e8(233)
+            when nret >= 64 { fail(53) }
+            store64(rfx, nret, here())
+            nret = nret + 1
+            e32(0)
+            patch32(jne_at, here() - (jne_at + 4))
+            v = v + 1
+        }
+        j = 0
+        loop {
+            when j >= p_cnt { break }
+            load_local(j + 1)
+            push_rax()
+            j = j + 1
+        }
+        pop_args(p_cnt)
+        e8(232)
+        add_call(here(), ogv + v0 * 24, ogv[v0 * 24 + 23], 0)
+        e32(0)
+        e8(233)
+        when nret >= 64 { fail(53) }
+        store64(rfx, nret, here())
+        nret = nret + 1
+        e32(0)
+        finish_fn()
+
+        add_fn(ognm + gi * 24, ogn)
+        in_fn = 1
+        nl = 0
+        nret = 0
+        emit_prologue()
+        i = 0
+        loop {
+            when i >= p_cnt { break }
+            mov_reg_to_rax(i)
+            store_local(i)
+            i = i + 1
+        }
+        mov_rax_imm(0)
+        push_rax()
+        j = 0
+        loop {
+            when j >= p_cnt { break }
+            load_local(j)
+            push_rax()
+            j = j + 1
+        }
+        pop_args(p_cnt + 1)
+        e8(232)
+        add_call(here(), tnm, slen, 0)
+        e32(0)
+        e8(233)
+        when nret >= 64 { fail(53) }
+        store64(rfx, nret, here())
+        nret = nret + 1
+        e32(0)
+        finish_fn()
+
+        gi = gi + 1
+    }
+    -> 0
+}
+
+fn fate_dir {
+    when kw6(112, 114, 101, 102, 101, 114) { -> 1 }
+    when kw5(108, 105, 109, 105, 116) { -> 2 }
+    when tln() == 7 {
+        when tok_ch(0) == 111 {
+            when tok_ch(1) == 98 {
+                when tok_ch(2) == 115 {
+                    when tok_ch(3) == 101 {
+                        when tok_ch(4) == 114 {
+                            when tok_ch(5) == 118 {
+                                when tok_ch(6) == 101 { -> 3 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    when kw5(102, 105, 101, 108, 100) { -> 4 }
+    -> 0
+}
+
+fn fate_prefer_ok {
+    when kw5(115, 112, 101, 101, 100) { -> 1 }
+    when kw4(115, 105, 122, 101) { -> 1 }
+    when tln() == 7 {
+        when tok_ch(0) == 113 {
+            when tok_ch(1) == 117 {
+                when tok_ch(2) == 97 {
+                    when tok_ch(3) == 108 {
+                        when tok_ch(4) == 105 {
+                            when tok_ch(5) == 116 {
+                                when tok_ch(6) == 121 { -> 1 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    when tln() == 8 {
+        when tok_ch(0) == 98 {
+            when tok_ch(1) == 97 {
+                when tok_ch(2) == 108 {
+                    when tok_ch(3) == 97 {
+                        when tok_ch(4) == 110 {
+                            when tok_ch(5) == 99 {
+                                when tok_ch(6) == 101 {
+                                    when tok_ch(7) == 100 { -> 1 }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    -> 0
+}
+
+fn parse_fate_scope {
+    expect(21)
+    skip_nl()
+    loop {
+        when kind() != 2 { break }
+        d = fate_dir()
+        when d == 0 { break }
+        ti = ti + 1
+        is_c = 0
+        when kind() == 17 { is_c = 1 }
+        ti = ti - 1
+        when is_c == 0 { break }
+        next()
+        next()
+        when d == 1 {
+            when kind() != 2 { fail(79) }
+            when fate_prefer_ok() == 0 { fail(79) }
+            next()
+        }
+        otherwise {
+            when d == 4 {
+                ce_bitor()
+                expect(23)
+                ce_bitor()
+                expect(23)
+                ce_bitor()
+            }
+            otherwise {
+                ce_bitor()
+            }
+        }
+        expect(18)
+        skip_nl()
+    }
+    loop {
+        when kind() == 22 { break }
+        when kind() == 0 { fail(45) }
+        parse_stmt()
+        skip_nl()
+    }
+    expect(22)
+    -> 0
+}
 
 fn kw_const { -> kw5(99, 111, 110, 115, 116) }
 
@@ -1112,9 +1723,23 @@ fn ce_primary {
     }
     when kind() == 2 {
         n = copy_nm()
+        next()
+        when kind() == 26 {
+            next()
+            when kind() != 2 { fail(64) }
+            copy_meth()
+            next()
+            si = find_struct(nm, n)
+            when si >= 0 { -> struct_member(si, mnm, mnm[23]) }
+            gi = find_opgroup(nm, n)
+            when gi >= 0 {
+                when meth5(99, 111, 117, 110, 116) { -> load64(ognv, gi) }
+                fail(86)
+            }
+            fail(61)
+        }
         ci = find_const(nm, n)
         when ci < 0 { fail(61) }
-        next()
         -> load64(ksv, ci)
     }
     fail(62)
@@ -1126,6 +1751,10 @@ fn ce_unary {
     when kind() == 6 {
         next()
         -> 0 - ce_unary()
+    }
+    when kind() == 5 {
+        next()
+        -> ce_unary()
     }
     -> ce_primary()
 }
@@ -1491,6 +2120,21 @@ fn parse_dotted n stmt {
         }
         fail(66)
     }
+    when stmt == 0 {
+        si = find_struct(nm, n)
+        when si >= 0 {
+            mov_rax_imm(struct_member(si, mnm, mnm[23]))
+            -> 0
+        }
+        gi = find_opgroup(nm, n)
+        when gi >= 0 {
+            when meth5(99, 111, 117, 110, 116) {
+                mov_rax_imm(load64(ognv, gi))
+                -> 0
+            }
+            fail(86)
+        }
+    }
     fail(67)
     -> 0
 }
@@ -1528,6 +2172,16 @@ fn parse_primary {
             e8(15)
             e8(182)
             e8(0)
+            -> 0
+        }
+        when kw_peek32() {
+            next()
+            parse_mem_read(32)
+            -> 0
+        }
+        when kw_peek64() {
+            next()
+            parse_mem_read(64)
             -> 0
         }
         n = copy_nm()
@@ -1921,9 +2575,36 @@ fn skip_stmt_or_block {
             skip_block()
             -> 0
         }
+        when kw_struct() {
+            next()
+            loop {
+                when kind() == 21 { break }
+                when kind() == 0 { fail(45) }
+                next()
+            }
+            skip_block()
+            -> 0
+        }
+        when kw_opgroup() {
+            next()
+            loop {
+                when kind() == 21 { break }
+                when kind() == 0 { fail(45) }
+                next()
+            }
+            skip_block()
+            -> 0
+        }
+        when kw_fate() {
+            next()
+            when kind() == 21 { skip_block() }
+            otherwise { next() }
+            -> 0
+        }
     }
     loop {
         when kind() == 1 { break }
+        when kind() == 35 { break }
         when kind() == 0 { break }
         when kind() == 22 { break }
         next()
@@ -1935,15 +2616,15 @@ fn parse_stmt {
     skip_nl()
     when kind() == 2 {
         when kw_const() {
-            next()
-            when kind() != 2 { fail(68) }
-            n = copy_nm()
-            next()
-            expect(10)
-            save_nm(lhs, n)
-            v = ce_bitor()
-            n = restore_nm(lhs)
-            add_const(nm, n, v)
+            skip_stmt_or_block()
+            -> 0
+        }
+        when kw_struct() {
+            skip_stmt_or_block()
+            -> 0
+        }
+        when kw_opgroup() {
+            skip_stmt_or_block()
             -> 0
         }
         when kw_uni() {
@@ -1952,6 +2633,10 @@ fn parse_stmt {
         }
         when kw_fate() {
             next()
+            when kind() == 21 {
+                parse_fate_scope()
+                -> 0
+            }
             next()
             -> 0
         }
@@ -2079,18 +2764,7 @@ fn parse_stmt {
             n = copy_nm()
             next()
             save_nm(lhs, n)
-            when kind() == 3 {
-                sz = tval()
-                next()
-            }
-            otherwise {
-                when kind() != 2 { fail(50) }
-                cn = copy_nm()
-                ci = find_const(nm, cn)
-                when ci < 0 { fail(50) }
-                sz = load64(ksv, ci)
-                next()
-            }
+            sz = ce_bitor()
             n = restore_nm(lhs)
             add_local(nm, n)
             mov_rax_imm(buf_bump)
@@ -2131,6 +2805,16 @@ fn parse_stmt {
             e32(14680064)
             e8(136)
             e8(3)
+            -> 0
+        }
+        when kw_poke32() {
+            next()
+            parse_mem_write(32)
+            -> 0
+        }
+        when kw_poke64() {
+            next()
+            parse_mem_write(64)
             -> 0
         }
         when kw_syscall() {
@@ -2816,6 +3500,10 @@ fn prescan_globals {
         when kind() == 22 { depth = depth - 1 }
         when depth == 0 {
             when kind() == 2 {
+                when kw_const() {
+                    next()
+                }
+                otherwise {
                 when kw_buf() {
                     next()
                     when kind() == 2 {
@@ -2828,6 +3516,7 @@ fn prescan_globals {
                     next()
                     when kind() == 10 { add_global(nm, n) }
                     ti = ti - 1
+                }
                 }
             }
         }
@@ -2848,6 +3537,22 @@ fn compile_all {
         skip_nl()
         when kind() == 0 { break }
         when kind() == 2 {
+            when kw_const() { parse_const_decl() }
+            otherwise {
+                when kw_struct() { parse_struct_decl() }
+                otherwise {
+                    when kw_opgroup() { parse_opgroup_decl() }
+                    otherwise { skip_stmt_or_block() }
+                }
+            }
+        }
+        otherwise { skip_stmt_or_block() }
+    }
+    ti = 0
+    loop {
+        skip_nl()
+        when kind() == 0 { break }
+        when kind() == 2 {
             when kw_fn() {
                 compile_fn()
             }
@@ -2855,6 +3560,7 @@ fn compile_all {
         }
         otherwise { skip_stmt_or_block() }
     }
+    emit_opgroups()
     main_off = here()
     patch32(jmp_main, main_off - (jmp_main + 4))
     in_fn = 0
@@ -3007,7 +3713,7 @@ when argc() < 3 { fail(1) }
 copy_arg(1, path)
 fd = syscall.open(path, 0, 0)
 when fd < 0 { fail(2) }
-src_n = syscall.read(fd, src, 81919)
+src_n = syscall.read(fd, src, 131071)
 syscall.close(fd)
 when src_n < 0 { fail(3) }
 src[src_n] = 0

@@ -1,0 +1,56 @@
+# Combined Wave v2 self-hosting regression test
+struct Inner {
+    a: u16
+    b: u8
+}
+
+struct Frame {
+    gen: u32,
+    flags: u32;
+    score: u64
+    tag: u8
+    pad: u8[3]
+    inner: Inner
+    arr: Inner[2]
+}
+
+fn mix_xor a b {
+    -> (a ^ b) | (1 << 4)
+}
+
+fn mix_and a b {
+    -> (a & b) + (64 >> 2)
+}
+
+opgroup BitOp(a, b) {
+    mix_xor
+    mix_and
+}
+
+const FRAME_SZ = Frame.size
+const NOPS = BitOp.count
+const MASK = (1 << 8) - 1
+buf pool Frame.size
+
+fate {
+    prefer(speed)
+    limit(1000)
+    observe(1)
+    field(2, 1, 2)
+    mem.w32(pool + Frame.gen, 42)
+    mem.w32(pool + Frame.flags, MASK & 255)
+    mem.w64(pool + Frame.score, BitOp_select(0, 12, 10))
+    mem.w8(pool + Frame.tag, BitOp_select(1, 12, 10))
+    fate {
+        prefer(balanced)
+        io.out(FRAME_SZ)
+        io.out(Frame.arr)
+        io.out(NOPS)
+        io.out(mem.r32(pool + Frame.gen))
+        io.out(mem.r32(pool + Frame.flags))
+        io.out(mem.r64(pool + Frame.score))
+        io.out(mem.r8(pool + Frame.tag))
+        io.out(BitOp(12, 10))
+        io.out(BitOp_select(9, 12, 10))
+    }
+}
