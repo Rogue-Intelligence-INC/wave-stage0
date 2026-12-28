@@ -7,7 +7,8 @@
 
 #define WAVE_MEM_SIZE   (1u << 20)
 #define WAVE_CODE_BASE  0x401000ull
-#define WAVE_MEM_BASE   0x600000ull
+/* Keep a 10 MiB code window [0x401000,0xE00000) on a 2 MiB huge-page boundary before Wave linear memory. */
+#define WAVE_MEM_BASE   0xE00000ull
 #define WAVE_OS_RESERVE 0x4000
 #define WAVE_FILE_HDR   16
 #define WAVE_FILE_VER   4
