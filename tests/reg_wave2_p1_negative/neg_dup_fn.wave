@@ -1,0 +1,10 @@
+fn alpha {
+    -> 1
+}
+fn beta {
+    -> 2
+}
+fn alpha {
+    -> 3
+}
+out alpha()

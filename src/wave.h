@@ -30,7 +30,7 @@ typedef enum {
     TK_EOF, TK_NL, TK_IDENT, TK_INT, TK_FLOAT, TK_STR,
     TK_PLUS, TK_MINUS, TK_STAR, TK_SLASH, TK_PERCENT,
     TK_EQ, TK_EQEQ, TK_NE, TK_LT, TK_GT, TK_LE, TK_GE,
-    TK_AND, TK_OR,
+    TK_AND, TK_OR, TK_AMP, TK_PIPE, TK_CARET, TK_SHL, TK_SHR,
     TK_LPAREN, TK_RPAREN, TK_LBRACK, TK_RBRACK,
     TK_LBRACE, TK_RBRACE, TK_COMMA, TK_COLON, TK_ARROW,
     TK_DOT, TK_QUESTION
@@ -165,6 +165,8 @@ void *xmalloc(size_t n);
 char *xstrdup(const char *s);
 
 void lex_init(Lexer *L, const char *src, size_t len);
+void wave_note_line(const char *path, int local_line);
+const char *wave_where(int line);
 void lex_next(Lexer *L);
 
 Program *parse_program(Lexer *L);

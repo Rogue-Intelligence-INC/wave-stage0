@@ -1,0 +1,3 @@
+const SZ = 8
+buf SZ 4
+out SZ

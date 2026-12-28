@@ -243,7 +243,8 @@ static Op *rw_expr(Expr *e, Op *fr) {
             o->b = rw_expr(e->b, fr);
             return o;
         }
-        int is_cmp = e->op[0] == '=' || e->op[0] == '!' || e->op[0] == '<' || e->op[0] == '>';
+        int is_cmp = strcmp(e->op, "==") == 0 || strcmp(e->op, "!=") == 0 || strcmp(e->op, "<") == 0 ||
+                     strcmp(e->op, ">") == 0 || strcmp(e->op, "<=") == 0 || strcmp(e->op, ">=") == 0;
         Op *o = new_op(is_cmp ? OP_CMP : OP_ALU);
         strncpy(o->op, e->op, 3);
         o->a = rw_expr(e->a, fr);

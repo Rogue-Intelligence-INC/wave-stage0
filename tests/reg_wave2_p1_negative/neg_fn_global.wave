@@ -1,0 +1,5 @@
+pipe_state_alloc = 0
+fn pipe_state_alloc {
+    -> 1
+}
+out pipe_state_alloc

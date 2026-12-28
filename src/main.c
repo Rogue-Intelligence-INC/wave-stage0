@@ -93,8 +93,11 @@ static void expand_file(const char *path, char **dst, size_t *n, size_t *cap);
 
 static void expand_source(const char *path, const char *src, size_t len, char **dst, size_t *n, size_t *cap) {
     size_t i = 0;
+    int local = 0;
+    const char *kept = NULL;
     while (i < len) {
         size_t line = i;
+        local++;
         while (i < len && src[i] != '\n') i++;
         size_t end = i;
         if (i < len && src[i] == '\n') i++;
@@ -121,6 +124,8 @@ static void expand_source(const char *path, const char *src, size_t len, char **
             expand_file(resolved, dst, n, cap);
             continue;
         }
+        if (!kept) kept = xstrdup(path);
+        wave_note_line(kept, local);
         append_src(dst, n, cap, src + line, (end - line) + (end < len ? 1 : 0));
         if (end < len && src[end] == '\n' && (end - line) + 1 > 0) {
             /* newline already included when end < len */

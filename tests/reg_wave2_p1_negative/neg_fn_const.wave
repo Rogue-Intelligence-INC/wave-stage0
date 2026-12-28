@@ -1,0 +1,5 @@
+const LIMIT = 4
+fn LIMIT {
+    -> 1
+}
+out LIMIT

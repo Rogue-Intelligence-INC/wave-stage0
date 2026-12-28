@@ -286,6 +286,17 @@ static void emit_eval(Ctx *C, Op *o) {
         if (o->op[0] == '+') { e8(C, 0x48); e8(C, 0x01); e8(C, 0xd8); }
         else if (o->op[0] == '-') { e8(C, 0x48); e8(C, 0x29); e8(C, 0xd8); }
         else if (o->op[0] == '*') { e8(C, 0x48); e8(C, 0x0f); e8(C, 0xaf); e8(C, 0xc3); }
+        else if (strcmp(o->op, "&") == 0) { e8(C, 0x48); e8(C, 0x21); e8(C, 0xd8); } /* and rax, rbx */
+        else if (strcmp(o->op, "|") == 0) { e8(C, 0x48); e8(C, 0x09); e8(C, 0xd8); } /* or rax, rbx */
+        else if (strcmp(o->op, "^") == 0) { e8(C, 0x48); e8(C, 0x31); e8(C, 0xd8); } /* xor rax, rbx */
+        else if (strcmp(o->op, "<<") == 0 || strcmp(o->op, ">>") == 0) {
+            /* shift count goes in cl; save/restore rcx so a live rcx is untouched */
+            e8(C, 0x51);                                     /* push rcx */
+            e8(C, 0x48); e8(C, 0x89); e8(C, 0xd9);            /* mov rcx, rbx */
+            if (strcmp(o->op, "<<") == 0) { e8(C, 0x48); e8(C, 0xd3); e8(C, 0xe0); } /* shl rax, cl */
+            else { e8(C, 0x48); e8(C, 0xd3); e8(C, 0xe8); }  /* shr rax, cl (logical, as bare.shr) */
+            e8(C, 0x59);                                     /* pop rcx */
+        }
         else {
             e8(C, 0x48); e8(C, 0x85); e8(C, 0xdb);
             e8(C, 0x0f); e8(C, 0x84); e32(C, (uint32_t)(C->rt_fail - (here(C) + 4)));

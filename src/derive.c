@@ -217,6 +217,12 @@ static int alu_code(const char *op) {
     if (op[0] == '-') return 1;
     if (op[0] == '*') return 2;
     if (op[0] == '/') return 3;
+    if (op[0] == '%') return 4;
+    if (strcmp(op, "&") == 0) return 5;
+    if (strcmp(op, "|") == 0) return 6;
+    if (strcmp(op, "^") == 0) return 7;
+    if (strcmp(op, "<<") == 0) return 8;
+    if (strcmp(op, ">>") == 0) return 9;
     return 4;
 }
 static int cmp_code(const char *op) {

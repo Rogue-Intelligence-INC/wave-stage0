@@ -1,0 +1,6 @@
+fn pick x ? x > 1 -> 10
+fn pick x -> 20
+fn pick x {
+    -> 30
+}
+out pick(2)

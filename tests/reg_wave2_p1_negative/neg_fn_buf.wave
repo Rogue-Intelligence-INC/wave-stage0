@@ -1,0 +1,5 @@
+fn scratch {
+    -> 1
+}
+buf scratch 16
+out scratch()

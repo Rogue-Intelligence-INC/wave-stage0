@@ -5,6 +5,39 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Source map: one entry per combined-source line (main + use expansion, with
+   use lines removed), so diagnostics can name the originating file and line. */
+static struct { const char *path; int line; } *g_srcmap;
+static int g_nsrcmap, g_srcmap_cap;
+static char g_where[4][600];
+static int g_where_slot;
+
+void wave_note_line(const char *path, int local_line) {
+    if (g_nsrcmap >= g_srcmap_cap) {
+        g_srcmap_cap = g_srcmap_cap ? g_srcmap_cap * 2 : 1024;
+        g_srcmap = realloc(g_srcmap, (size_t)g_srcmap_cap * sizeof(*g_srcmap));
+        if (!g_srcmap) die("out of memory");
+    }
+    g_srcmap[g_nsrcmap].path = path;
+    g_srcmap[g_nsrcmap].line = local_line;
+    g_nsrcmap++;
+}
+
+const char *wave_where(int line) {
+    char *dst = g_where[g_where_slot];
+    g_where_slot = (g_where_slot + 1) & 3;
+    if (line >= 1 && line <= g_nsrcmap) {
+        snprintf(dst, sizeof(g_where[0]), "%s:%d", g_srcmap[line - 1].path, g_srcmap[line - 1].line);
+        return dst;
+    }
+    if (line > g_nsrcmap && g_nsrcmap > 0 && line == g_nsrcmap + 1) {
+        snprintf(dst, sizeof(g_where[0]), "%s:%d", g_srcmap[g_nsrcmap - 1].path, g_srcmap[g_nsrcmap - 1].line + 1);
+        return dst;
+    }
+    snprintf(dst, sizeof(g_where[0]), "line %d", line);
+    return dst;
+}
+
 void die(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -195,12 +228,18 @@ void lex_next(Lexer *L) {
         if (peekc(L) == '=') {
             getc_(L);
             t->kind = TK_LE;
+        } else if (peekc(L) == '<') {
+            getc_(L);
+            t->kind = TK_SHL;
         } else t->kind = TK_LT;
         return;
     case '>':
         if (peekc(L) == '=') {
             getc_(L);
             t->kind = TK_GE;
+        } else if (peekc(L) == '>') {
+            getc_(L);
+            t->kind = TK_SHR;
         } else t->kind = TK_GT;
         return;
     case '&':
@@ -209,14 +248,19 @@ void lex_next(Lexer *L) {
             t->kind = TK_AND;
             return;
         }
-        die("line %d: expected &&", L->line);
+        t->kind = TK_AMP;
+        return;
     case '|':
         if (peekc(L) == '|') {
             getc_(L);
             t->kind = TK_OR;
             return;
         }
-        die("line %d: expected ||", L->line);
+        t->kind = TK_PIPE;
+        return;
+    case '^':
+        t->kind = TK_CARET;
+        return;
     default:
         die("line %d: unexpected character '%c'", L->line, c);
     }

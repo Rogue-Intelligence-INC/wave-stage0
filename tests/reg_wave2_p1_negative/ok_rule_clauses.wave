@@ -1,0 +1,6 @@
+fn pick x ? x > 10 -> 1
+fn pick x ? x > 5 -> 2
+fn pick x -> 3
+out pick(20)
+out pick(7)
+out pick(1)

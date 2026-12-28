@@ -96,6 +96,39 @@ static int is_os_ns(const char *name) {
            strcmp(name, "gl") == 0;
 }
 
+
+/* ---- Wave v2 Phase 1: compile-time const table ---- */
+static char (*g_consts)[WAVE_MAX_NAME];
+static int64_t *g_const_vals;
+static int *g_const_lines;
+static int g_nconsts, g_consts_cap;
+static Program *g_root;
+
+static int const_find(const char *name, int64_t *out) {
+    for (int i = 0; i < g_nconsts; i++) {
+        if (strcmp(g_consts[i], name) == 0) {
+            if (out) *out = g_const_vals[i];
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void const_add(const char *name, int64_t v, int line) {
+    if (g_nconsts >= g_consts_cap) {
+        g_consts_cap = g_consts_cap ? g_consts_cap * 2 : 32;
+        g_consts = realloc(g_consts, (size_t)g_consts_cap * sizeof(*g_consts));
+        g_const_vals = realloc(g_const_vals, (size_t)g_consts_cap * sizeof(*g_const_vals));
+        g_const_lines = realloc(g_const_lines, (size_t)g_consts_cap * sizeof(*g_const_lines));
+        if (!g_consts || !g_const_vals || !g_const_lines) die("out of memory");
+    }
+    strncpy(g_consts[g_nconsts], name, WAVE_MAX_NAME - 1);
+    g_consts[g_nconsts][WAVE_MAX_NAME - 1] = 0;
+    g_const_vals[g_nconsts] = v;
+    g_const_lines[g_nconsts] = line;
+    g_nconsts++;
+}
+
 static Expr *parse_primary(Lexer *L) {
     Token t = L->tok;
     if (t.kind == TK_INT) {
@@ -368,6 +401,12 @@ static Expr *parse_primary(Lexer *L) {
             expect(L, TK_RPAREN, ")");
             return e;
         }
+        int64_t cv;
+        if (const_find(name, &cv)) {
+            Expr *e = new_ex(EX_INT, line);
+            e->ival = cv;
+            return e;
+        }
         Expr *e = new_ex(EX_VAR, line);
         strncpy(e->name, name, WAVE_MAX_NAME - 1);
         return e;
@@ -414,8 +453,21 @@ static Expr *parse_add(Lexer *L) {
     return e;
 }
 
-static Expr *parse_cmp(Lexer *L) {
+static Expr *parse_shift(Lexer *L) {
     Expr *e = parse_add(L);
+    while (L->tok.kind == TK_SHL || L->tok.kind == TK_SHR) {
+        Expr *n = new_ex(EX_BIN, L->tok.line);
+        strcpy(n->op, L->tok.kind == TK_SHL ? "<<" : ">>");
+        lex_next(L);
+        n->a = e;
+        n->b = parse_add(L);
+        e = n;
+    }
+    return e;
+}
+
+static Expr *parse_cmp(Lexer *L) {
+    Expr *e = parse_shift(L);
     while (L->tok.kind == TK_EQEQ || L->tok.kind == TK_NE || L->tok.kind == TK_LT ||
            L->tok.kind == TK_GT || L->tok.kind == TK_LE || L->tok.kind == TK_GE) {
         Expr *n = new_ex(EX_BIN, L->tok.line);
@@ -427,20 +479,59 @@ static Expr *parse_cmp(Lexer *L) {
         else strcpy(n->op, ">=");
         lex_next(L);
         n->a = e;
-        n->b = parse_add(L);
+        n->b = parse_shift(L);
+        e = n;
+    }
+    return e;
+}
+
+static Expr *parse_bitand(Lexer *L) {
+    Expr *e = parse_cmp(L);
+    while (L->tok.kind == TK_AMP) {
+        Expr *n = new_ex(EX_BIN, L->tok.line);
+        strcpy(n->op, "&");
+        lex_next(L);
+        n->a = e;
+        n->b = parse_cmp(L);
+        e = n;
+    }
+    return e;
+}
+
+static Expr *parse_bitxor(Lexer *L) {
+    Expr *e = parse_bitand(L);
+    while (L->tok.kind == TK_CARET) {
+        Expr *n = new_ex(EX_BIN, L->tok.line);
+        strcpy(n->op, "^");
+        lex_next(L);
+        n->a = e;
+        n->b = parse_bitand(L);
+        e = n;
+    }
+    return e;
+}
+
+static Expr *parse_bitor(Lexer *L) {
+    Expr *e = parse_bitxor(L);
+    while (L->tok.kind == TK_PIPE) {
+        Expr *n = new_ex(EX_BIN, L->tok.line);
+        strcpy(n->op, "|");
+        lex_next(L);
+        n->a = e;
+        n->b = parse_bitxor(L);
         e = n;
     }
     return e;
 }
 
 static Expr *parse_and(Lexer *L) {
-    Expr *e = parse_cmp(L);
+    Expr *e = parse_bitor(L);
     while (L->tok.kind == TK_AND) {
         Expr *n = new_ex(EX_BIN, L->tok.line);
         strcpy(n->op, "&&");
         lex_next(L);
         n->a = e;
-        n->b = parse_cmp(L);
+        n->b = parse_bitor(L);
         e = n;
     }
     return e;
@@ -684,9 +775,250 @@ static void parse_unified(Lexer *L, Program *P, Stmt *s) {
     P->field = s->field;
 }
 
+
+/* ---- Wave v2 Phase 1: compile-time const expressions ---- */
+static int64_t ce_or(Lexer *L);
+
+static int64_t ce_primary(Lexer *L) {
+    Token t = L->tok;
+    if (t.kind == TK_INT) {
+        lex_next(L);
+        return t.ival;
+    }
+    if (t.kind == TK_LPAREN) {
+        lex_next(L);
+        int64_t v = ce_or(L);
+        expect(L, TK_RPAREN, ") in const expression");
+        return v;
+    }
+    if (t.kind == TK_IDENT) {
+        int64_t v;
+        if (!const_find(t.text, &v))
+            die("%s: const expression uses '%s', which is not an integer literal or a previously defined const", wave_where(t.line), t.text);
+        lex_next(L);
+        return v;
+    }
+    die("%s: expected integer constant expression", wave_where(t.line));
+    return 0;
+}
+
+static int64_t ce_unary(Lexer *L) {
+    if (L->tok.kind == TK_MINUS) {
+        lex_next(L);
+        uint64_t v = (uint64_t)ce_unary(L);
+        return (int64_t)(0u - v);
+    }
+    if (L->tok.kind == TK_PLUS) {
+        lex_next(L);
+        return ce_unary(L);
+    }
+    return ce_primary(L);
+}
+
+static int64_t ce_mul(Lexer *L) {
+    int64_t v = ce_unary(L);
+    while (L->tok.kind == TK_STAR || L->tok.kind == TK_SLASH || L->tok.kind == TK_PERCENT) {
+        TokKind k = L->tok.kind;
+        int line = L->tok.line;
+        lex_next(L);
+        int64_t r = ce_unary(L);
+        if (k == TK_STAR) {
+            v = (int64_t)((uint64_t)v * (uint64_t)r);
+        } else {
+            if (r == 0) die("%s: division by zero in const expression", wave_where(line));
+            if (v == (-9223372036854775807LL - 1) && r == -1) v = (k == TK_SLASH) ? (-9223372036854775807LL - 1) : 0;
+            else v = (k == TK_SLASH) ? v / r : v % r;
+        }
+    }
+    return v;
+}
+
+static int64_t ce_add(Lexer *L) {
+    int64_t v = ce_mul(L);
+    while (L->tok.kind == TK_PLUS || L->tok.kind == TK_MINUS) {
+        int sub = L->tok.kind == TK_MINUS;
+        lex_next(L);
+        int64_t r = ce_mul(L);
+        v = sub ? (int64_t)((uint64_t)v - (uint64_t)r) : (int64_t)((uint64_t)v + (uint64_t)r);
+    }
+    return v;
+}
+
+static int64_t ce_shift(Lexer *L) {
+    int64_t v = ce_add(L);
+    while (L->tok.kind == TK_SHL || L->tok.kind == TK_SHR) {
+        int left = L->tok.kind == TK_SHL;
+        lex_next(L);
+        int64_t r = ce_add(L);
+        unsigned sh = (unsigned)((uint64_t)r & 63u);
+        v = left ? (int64_t)((uint64_t)v << sh) : (int64_t)((uint64_t)v >> sh);
+    }
+    return v;
+}
+
+static int64_t ce_cmp(Lexer *L) {
+    int64_t v = ce_shift(L);
+    while (L->tok.kind == TK_EQEQ || L->tok.kind == TK_NE || L->tok.kind == TK_LT ||
+           L->tok.kind == TK_GT || L->tok.kind == TK_LE || L->tok.kind == TK_GE) {
+        TokKind k = L->tok.kind;
+        lex_next(L);
+        int64_t r = ce_shift(L);
+        if (k == TK_EQEQ) v = v == r;
+        else if (k == TK_NE) v = v != r;
+        else if (k == TK_LT) v = v < r;
+        else if (k == TK_GT) v = v > r;
+        else if (k == TK_LE) v = v <= r;
+        else v = v >= r;
+    }
+    return v;
+}
+
+static int64_t ce_and(Lexer *L) {
+    int64_t v = ce_cmp(L);
+    while (L->tok.kind == TK_AMP) {
+        lex_next(L);
+        v = v & ce_cmp(L);
+    }
+    return v;
+}
+
+static int64_t ce_xor(Lexer *L) {
+    int64_t v = ce_and(L);
+    while (L->tok.kind == TK_CARET) {
+        lex_next(L);
+        v = v ^ ce_and(L);
+    }
+    return v;
+}
+
+static int64_t ce_or(Lexer *L) {
+    int64_t v = ce_xor(L);
+    while (L->tok.kind == TK_PIPE) {
+        lex_next(L);
+        v = v | ce_xor(L);
+    }
+    return v;
+}
+
+/* ---- Wave v2 Phase 1: compile-time safety diagnostics ---- */
+typedef struct { const char *name; int line; const char *kind; } TopName;
+static TopName *g_tops;
+static int g_ntops, g_tops_cap;
+
+static void top_add(const char *name, int line, const char *kind) {
+    if (!name || !name[0]) return;
+    if (g_ntops >= g_tops_cap) {
+        g_tops_cap = g_tops_cap ? g_tops_cap * 2 : 256;
+        g_tops = realloc(g_tops, (size_t)g_tops_cap * sizeof(*g_tops));
+        if (!g_tops) die("out of memory");
+    }
+    g_tops[g_ntops].name = name;
+    g_tops[g_ntops].line = line;
+    g_tops[g_ntops].kind = kind;
+    g_ntops++;
+}
+
+static void collect_tops(Stmt **items, int n) {
+    for (int i = 0; i < n; i++) {
+        Stmt *s = items[i];
+        if (!s) continue;
+        switch (s->kind) {
+        case ST_FN:
+            break;
+        case ST_BUF:
+            top_add(s->name, s->line, "buf");
+            break;
+        case ST_DB:
+            top_add(s->name, s->line, "db");
+            break;
+        case ST_SET:
+            if (s->c && s->c->kind == EX_VAR) top_add(s->c->name, s->line, "global variable");
+            break;
+        case ST_ASSIGN:
+            top_add(s->name, s->line, "global variable");
+            break;
+        case ST_PIPE:
+            if (s->name[0]) top_add(s->name, s->line, "global variable");
+            break;
+        default:
+            break;
+        }
+        if (s->kind != ST_FN) {
+            collect_tops(s->body, s->nbody);
+            collect_tops(s->other, s->nother);
+        }
+    }
+}
+
+static const TopName *top_find(const char *name) {
+    for (int i = 0; i < g_ntops; i++) {
+        if (strcmp(g_tops[i].name, name) == 0) return &g_tops[i];
+    }
+    return NULL;
+}
+
+static void check_symbols(Program *P) {
+    g_ntops = 0;
+    collect_tops(P->items, P->n);
+    for (int i = 0; i < g_nconsts; i++) {
+        const TopName *t = top_find(g_consts[i]);
+        if (t) {
+            die("%s: const '%s' collides with %s '%s' declared at %s",
+                wave_where(g_const_lines[i]), g_consts[i], t->kind, t->name, wave_where(t->line));
+        }
+    }
+    for (Stmt *f = P->fns; f; f = f->next_fn) {
+        for (int i = 0; i < f->nparams; i++) {
+            if (const_find(f->params[i], NULL)) {
+                die("%s: parameter '%s' of function '%s' collides with const '%s'",
+                    wave_where(f->line), f->params[i], f->name, f->params[i]);
+            }
+        }
+        const TopName *t = top_find(f->name);
+        if (t) {
+            die("%s: function '%s' collides with %s '%s' declared at %s",
+                wave_where(f->line), f->name, t->kind, t->name, wave_where(t->line));
+        }
+        for (int i = 0; i < g_nconsts; i++) {
+            if (strcmp(g_consts[i], f->name) == 0) {
+                die("%s: function '%s' collides with const '%s' declared at %s",
+                    wave_where(f->line), f->name, f->name, wave_where(g_const_lines[i]));
+            }
+        }
+    }
+}
+
+static void parse_const_decl(Lexer *L, Program *P) {
+    int line = L->tok.line;
+    lex_next(L);
+    if (L->tok.kind != TK_IDENT) die("%s: expected const name", wave_where(line));
+    char name[WAVE_MAX_NAME];
+    strncpy(name, L->tok.text, WAVE_MAX_NAME - 1);
+    name[WAVE_MAX_NAME - 1] = 0;
+    int nline = L->tok.line;
+    lex_next(L);
+    if (L->tok.kind != TK_EQ) die("%s: expected = in const declaration of '%s'", wave_where(L->tok.line), name);
+    lex_next(L);
+    if (const_find(name, NULL)) die("%s: const '%s' is already defined", wave_where(nline), name);
+    if (fn_find(P, name)) die("%s: const '%s' collides with function '%s'", wave_where(nline), name, name);
+    if (g_root) {
+        g_ntops = 0;
+        collect_tops(g_root->items, g_root->n);
+        const TopName *t = top_find(name);
+        if (t) die("%s: const '%s' collides with %s '%s' declared at %s", wave_where(nline), name, t->kind, t->name, wave_where(t->line));
+    }
+    int64_t v = ce_or(L);
+    const_add(name, v, nline);
+    end_stmt(L);
+}
+
 Stmt *parse_stmt(Lexer *L, Program *P) {
     skip_nl(L);
     int line = L->tok.line;
+    if (is_kw(L, "const")) {
+        parse_const_decl(L, P);
+        return NULL;
+    }
     if (is_kw(L, "unified")) {
         Stmt *s = new_st(ST_UNIFIED, line);
         parse_unified(L, P, s);
@@ -853,6 +1185,12 @@ Stmt *parse_stmt(Lexer *L, Program *P) {
             return s;
         }
         s->body = parse_block(L, &s->nbody);
+        {
+            Stmt *dup = fn_find(P, s->name);
+            if (dup) {
+                die("%s: duplicate function '%s' (already defined at %s)", wave_where(line), s->name, wave_where(dup->line));
+            }
+        }
         s->next_fn = P->fns;
         P->fns = s;
         add_stmt(P, s);
@@ -940,9 +1278,15 @@ Stmt *parse_stmt(Lexer *L, Program *P) {
         Stmt *s = new_st(ST_BUF, line);
         strncpy(s->name, L->tok.text, WAVE_MAX_NAME - 1);
         lex_next(L);
-        if (L->tok.kind != TK_INT) die("line %d: expected buf size", line);
-        s->size = L->tok.ival;
-        lex_next(L);
+        if (L->tok.kind == TK_INT) {
+            s->size = L->tok.ival;
+            lex_next(L);
+        } else if (L->tok.kind == TK_IDENT && const_find(L->tok.text, &s->size)) {
+            lex_next(L);
+        } else {
+            die("line %d: expected buf size", line);
+        }
+        if (const_find(s->name, NULL)) die("%s: buf '%s' collides with const '%s'", wave_where(line), s->name, s->name);
         add_stmt(P, s);
         end_stmt(L);
         return s;
@@ -1160,6 +1504,8 @@ Stmt *parse_stmt(Lexer *L, Program *P) {
 
 Program *parse_program(Lexer *L) {
     Program *P = xmalloc(sizeof(Program));
+    g_root = P;
+    g_nconsts = 0;
     P->field.i = P->field.e = P->field.r = 0.5;
     P->fate_on = 1;
     skip_nl(L);
@@ -1167,5 +1513,6 @@ Program *parse_program(Lexer *L) {
         parse_stmt(L, P);
         skip_nl(L);
     }
+    check_symbols(P);
     return P;
 }

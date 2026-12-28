@@ -1,0 +1,37 @@
+# Wave v2 Phase 1: native bitwise operators
+# precedence: + -  <  << >>  <  < <= > >= == !=  <  &  <  ^  <  |  <  &&  <  ||
+out 1 << 4
+out 256 >> 4
+out 0 - 1 >> 60
+out 6 & 3
+out 6 | 3
+out 6 ^ 3
+out 1 | 2 & 3
+out 1 ^ 3 | 1
+out 1 | 3 ^ 1
+out 1 << 2 + 1
+out 1 + 2 << 3
+out 4 & 4 == 4
+out 1 << 2 < 5
+out 3 ^ 1 | 8 & 12
+out (1 << 12) - 1
+out 5 & 1 && 1
+out 0 | 0 || 7
+out 0xF0 & 0x3C | 0x01
+a = 3
+b = 5
+out a ^ b
+out 1 << a
+out a << b - 3
+out b >> 1 & a
+fn mix x y {
+    -> (x << 8 | y) & 0xFFFF
+}
+out mix(0x12, 0x34)
+out mix(a, b) >> a
+buf bits 16
+poke(bits, 0xA5)
+v = peek(bits)
+out v & 0x0F
+out v >> 4
+out v ^ 0xFF

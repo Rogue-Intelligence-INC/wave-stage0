@@ -1,0 +1,25 @@
+const PAGE_SIZE = 4096
+const MASK = (1 << 12) - 1
+const SHIFT = 8
+const NEG = -SHIFT
+const MIX = PAGE_SIZE / 16 + (MASK & 0xFF) | 0x100 ^ 1
+const CMP = PAGE_SIZE > 100
+buf my_buf PAGE_SIZE
+buf small MASK
+poke(my_buf, 7)
+poke(my_buf + MASK, 9)
+out PAGE_SIZE
+out MASK
+out SHIFT
+out NEG
+out MIX
+out CMP
+out peek(my_buf)
+out peek(my_buf + 4095)
+out PAGE_SIZE >> SHIFT
+fn scaled n {
+    -> n * SHIFT + MASK
+}
+out scaled(2)
+x = PAGE_SIZE + 1
+out x

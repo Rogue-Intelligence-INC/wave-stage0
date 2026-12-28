@@ -1,0 +1,3 @@
+total = 5
+const total = 6
+out total

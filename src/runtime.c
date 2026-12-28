@@ -245,6 +245,7 @@ static void emit_alu(Ctx *C) {
     C->rt_alu = here(C);
     Lab left_int = {0}; Lab not_ints = {0}; Lab str_add = {0}; Lab as_float = {0};
     Lab iadd = {0}; Lab isub = {0}; Lab imul = {0}; Lab idiv = {0}; Lab imod = {0}; Lab idone = {0};
+    Lab iand = {0}; Lab ior = {0}; Lab ixor = {0}; Lab ishl = {0}; Lab ishr = {0};
     Lab fadd = {0}; Lab fsub = {0}; Lab fmul = {0}; Lab fdiv = {0}; Lab fdone = {0};
 
     e8(C, 0x48); e8(C, 0x83); e8(C, 0xfa); e8(C, TY_INT);
@@ -259,7 +260,28 @@ static void emit_alu(Ctx *C) {
     e8(C, 0x49); e8(C, 0x83); e8(C, 0xfa); e8(C, 1); jcc(C, 0x84, &isub);
     e8(C, 0x49); e8(C, 0x83); e8(C, 0xfa); e8(C, 2); jcc(C, 0x84, &imul);
     e8(C, 0x49); e8(C, 0x83); e8(C, 0xfa); e8(C, 3); jcc(C, 0x84, &idiv);
+    e8(C, 0x49); e8(C, 0x83); e8(C, 0xfa); e8(C, 5); jcc(C, 0x84, &iand);
+    e8(C, 0x49); e8(C, 0x83); e8(C, 0xfa); e8(C, 6); jcc(C, 0x84, &ior);
+    e8(C, 0x49); e8(C, 0x83); e8(C, 0xfa); e8(C, 7); jcc(C, 0x84, &ixor);
+    e8(C, 0x49); e8(C, 0x83); e8(C, 0xfa); e8(C, 8); jcc(C, 0x84, &ishl);
+    e8(C, 0x49); e8(C, 0x83); e8(C, 0xfa); e8(C, 9); jcc(C, 0x84, &ishr);
     jmp(C, &imod);
+    /* bitwise ops: left in rax, right in rbx (both ints) */
+    patch_to(C, &iand, here(C)); e8(C, 0x48); e8(C, 0x21); e8(C, 0xd8); jmp(C, &idone); /* and rax, rbx */
+    patch_to(C, &ior, here(C));  e8(C, 0x48); e8(C, 0x09); e8(C, 0xd8); jmp(C, &idone); /* or rax, rbx */
+    patch_to(C, &ixor, here(C)); e8(C, 0x48); e8(C, 0x31); e8(C, 0xd8); jmp(C, &idone); /* xor rax, rbx */
+    patch_to(C, &ishl, here(C));
+    e8(C, 0x51);                                                          /* push rcx */
+    e8(C, 0x48); e8(C, 0x89); e8(C, 0xd9);                                 /* mov rcx, rbx */
+    e8(C, 0x48); e8(C, 0xd3); e8(C, 0xe0);                                 /* shl rax, cl */
+    e8(C, 0x59);                                                          /* pop rcx */
+    jmp(C, &idone);
+    patch_to(C, &ishr, here(C));
+    e8(C, 0x51);                                                          /* push rcx */
+    e8(C, 0x48); e8(C, 0x89); e8(C, 0xd9);                                 /* mov rcx, rbx */
+    e8(C, 0x48); e8(C, 0xd3); e8(C, 0xe8);                                 /* shr rax, cl (logical) */
+    e8(C, 0x59);                                                          /* pop rcx */
+    jmp(C, &idone);
     patch_to(C, &iadd, here(C)); e8(C, 0x48); e8(C, 0x01); e8(C, 0xd8); jmp(C, &idone);
     patch_to(C, &isub, here(C)); e8(C, 0x48); e8(C, 0x29); e8(C, 0xd8); jmp(C, &idone);
     patch_to(C, &imul, here(C)); e8(C, 0x48); e8(C, 0x0f); e8(C, 0xaf); e8(C, 0xc3); jmp(C, &idone);
