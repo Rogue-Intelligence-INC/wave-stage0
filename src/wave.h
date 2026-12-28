@@ -78,7 +78,7 @@ typedef enum {
     ST_ASSIGN, ST_INDEX_ASSIGN, ST_FIELD_ASSIGN, ST_OUT_STR, ST_OUT_EXPR, ST_BYTE,
     ST_BUF, ST_POKE, ST_POKE32, ST_PEEK, ST_WHEN, ST_LOOP, ST_BREAK, ST_RET,
     ST_FN, ST_CALL, ST_UNIFIED, ST_FATE, ST_SYSCALL, ST_SET, ST_EMIT,
-    ST_GPU, ST_GPURULE, ST_POKE64, ST_LIMIT,
+    ST_GPU, ST_GPURULE, ST_POKE64, ST_LIMIT, ST_FATE_SCOPE,
     ST_DB, ST_USE, ST_KEEP, ST_DRAW, ST_PIPE, ST_GUI
 } StKind;
 
@@ -101,6 +101,9 @@ struct Stmt {
     Expr *args[WAVE_MAX_ARGS];
     int nargs;
     Stmt *next_fn;
+    int64_t observe;
+    int fate_flags;
+    int fate_prefer;
 };
 
 typedef struct {
@@ -118,7 +121,7 @@ typedef enum {
     OP_PEEK32, OP_POKE32, OP_PEEK64, OP_POKE64
 } OpKind;
 
-typedef enum { FR_PROG, FR_BOUND, FR_LOOP, FR_DECIDE } FrameKind;
+typedef enum { FR_PROG, FR_BOUND, FR_LOOP, FR_DECIDE, FR_FATE } FrameKind;
 typedef enum { REF_VAR, REF_MEM, REF_BUF } RefKind;
 typedef enum { LV_BREAK, LV_RET } LeaveKind;
 
@@ -147,6 +150,12 @@ struct Op {
     char params[WAVE_MAX_ARGS][WAVE_MAX_NAME];
     int nparams;
     int64_t bufsize;
+    int fate_prefer;
+    int fate_pinned;
+    int fate_flags;
+    int64_t fate_limit;
+    int64_t fate_observe;
+    Field fate_field;
 };
 
 typedef struct {

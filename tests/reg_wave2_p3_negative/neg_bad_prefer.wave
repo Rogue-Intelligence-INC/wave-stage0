@@ -1,0 +1,4 @@
+fate {
+    prefer(fast)
+    out 1
+}

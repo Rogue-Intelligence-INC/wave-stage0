@@ -24,6 +24,10 @@ static void end_stmt(Lexer *L) {
 }
 
 typedef struct StructDef StructDef;
+typedef struct OpGroup OpGroup;
+static OpGroup *opgroup_find(const char *name);
+static int opgroup_count(const char *name);
+
 static StructDef *struct_find(const char *name);
 static int struct_member(const char *sname, const char *field, int64_t *out, int line);
 static Expr *parse_expr(Lexer *L);
@@ -80,6 +84,12 @@ static Expr *parse_postfix(Lexer *L, Expr *e) {
                     }
                 }
                 expect(L, TK_RPAREN, ")");
+                e = n;
+                continue;
+            }
+            if (e->kind == EX_VAR && opgroup_find(e->name) && strcmp(field, "count") == 0) {
+                Expr *n = new_ex(EX_INT, line);
+                n->ival = opgroup_count(e->name);
                 e = n;
                 continue;
             }
@@ -878,6 +888,14 @@ static int64_t ce_primary(Lexer *L) {
         strncpy(name, t.text, WAVE_MAX_NAME - 1);
         name[WAVE_MAX_NAME - 1] = 0;
         lex_next(L);
+        if (L->tok.kind == TK_DOT && opgroup_find(name)) {
+            lex_next(L);
+            if (L->tok.kind != TK_IDENT || strcmp(L->tok.text, "count") != 0)
+                die("%s: unknown opgroup symbol '%s.%s'", wave_where(t.line), name, L->tok.kind == TK_IDENT ? L->tok.text : "?");
+            v = opgroup_count(name);
+            lex_next(L);
+            return v;
+        }
         if (L->tok.kind == TK_DOT && struct_find(name)) {
             lex_next(L);
             if (L->tok.kind != TK_IDENT) die("%s: expected field name of struct '%s'", wave_where(t.line), name);
@@ -1185,6 +1203,69 @@ static void parse_struct_decl(Lexer *L, Program *P) {
     end_stmt(L);
 }
 
+
+/* ---- Wave v2 Phase 3: opgroup table ---- */
+typedef struct OpGroup {
+    char name[WAVE_MAX_NAME];
+    int line;
+    char variants[WAVE_MAX_ITEMS][WAVE_MAX_NAME];
+    int nvariants;
+    char params[WAVE_MAX_ARGS][WAVE_MAX_NAME];
+    int nparams;
+} OpGroup;
+
+static OpGroup *g_groups;
+static int g_ngroups, g_groups_cap;
+
+
+static int opgroup_count(const char *name) {
+    OpGroup *g = opgroup_find(name);
+    return g ? g->nvariants : 0;
+}
+static OpGroup *opgroup_find(const char *name) {
+    for (int i = 0; i < g_ngroups; i++) {
+        if (strcmp(g_groups[i].name, name) == 0) return &g_groups[i];
+    }
+    return NULL;
+}
+
+static Stmt *make_var(const char *name, int line) {
+    Expr *e = new_ex(EX_VAR, line);
+    strncpy(e->name, name, WAVE_MAX_NAME - 1);
+    return NULL;
+}
+
+static Expr *ex_var(const char *name, int line) {
+    Expr *e = new_ex(EX_VAR, line);
+    strncpy(e->name, name, WAVE_MAX_NAME - 1);
+    return e;
+}
+
+static Expr *ex_call(const char *name, int line, const char **args, int nargs) {
+    Expr *e = new_ex(EX_CALL, line);
+    strncpy(e->name, name, WAVE_MAX_NAME - 1);
+    for (int i = 0; i < nargs; i++) e->args[e->nargs++] = ex_var(args[i], line);
+    return e;
+}
+
+static void add_body(Stmt *fn, Stmt *s) {
+    fn->body = realloc(fn->body, (size_t)(fn->nbody + 1) * sizeof(Stmt *));
+    if (!fn->body) die("out of memory");
+    fn->body[fn->nbody++] = s;
+}
+
+static Stmt *make_fn(const char *name, int line) {
+    Stmt *fn = new_st(ST_FN, line);
+    strncpy(fn->name, name, WAVE_MAX_NAME - 1);
+    return fn;
+}
+
+static void register_fn(Program *P, Stmt *fn) {
+    fn->next_fn = P->fns;
+    P->fns = fn;
+    add_stmt(P, fn);
+}
+
 Stmt *parse_stmt(Lexer *L, Program *P) {
     skip_nl(L);
     int line = L->tok.line;
@@ -1196,6 +1277,57 @@ Stmt *parse_stmt(Lexer *L, Program *P) {
         parse_struct_decl(L, P);
         return NULL;
     }
+    if (is_kw(L, "opgroup")) {
+        int gline = L->tok.line;
+        lex_next(L);
+        if (L->tok.kind != TK_IDENT) die("%s: expected opgroup name", wave_where(gline));
+        char name[WAVE_MAX_NAME];
+        strncpy(name, L->tok.text, WAVE_MAX_NAME - 1);
+        name[WAVE_MAX_NAME - 1] = 0;
+        int nline = L->tok.line;
+        lex_next(L);
+        if (opgroup_find(name)) die("%s: duplicate opgroup '%s'", wave_where(nline), name);
+        if (struct_find(name)) die("%s: opgroup '%s' collides with struct '%s'", wave_where(nline), name, name);
+        if (const_find(name, NULL)) die("%s: opgroup '%s' collides with const '%s'", wave_where(nline), name, name);
+        if (fn_find(P, name)) die("%s: opgroup '%s' collides with function '%s'", wave_where(nline), name, name);
+        if (g_ngroups >= g_groups_cap) {
+            g_groups_cap = g_groups_cap ? g_groups_cap * 2 : 8;
+            g_groups = realloc(g_groups, (size_t)g_groups_cap * sizeof(OpGroup));
+            if (!g_groups) die("out of memory");
+        }
+        OpGroup *g = &g_groups[g_ngroups++];
+        memset(g, 0, sizeof(*g));
+        strncpy(g->name, name, WAVE_MAX_NAME - 1);
+        g->line = nline;
+        if (L->tok.kind == TK_LPAREN) {
+            lex_next(L);
+            if (L->tok.kind != TK_RPAREN) {
+                for (;;) {
+                    if (L->tok.kind != TK_IDENT) die("%s: expected opgroup parameter", wave_where(L->tok.line));
+                    if (g->nparams >= WAVE_MAX_ARGS - 1) die("%s: too many opgroup parameters", wave_where(L->tok.line));
+                    strncpy(g->params[g->nparams++], L->tok.text, WAVE_MAX_NAME - 1);
+                    lex_next(L);
+                    if (L->tok.kind == TK_COMMA) { lex_next(L); continue; }
+                    break;
+                }
+            }
+            expect(L, TK_RPAREN, ")");
+        }
+        expect(L, TK_LBRACE, "{");
+        for (;;) {
+            while (L->tok.kind == TK_NL || L->tok.kind == TK_COMMA || L->tok.kind == TK_SEMI) lex_next(L);
+            if (L->tok.kind == TK_RBRACE) break;
+            if (L->tok.kind != TK_IDENT) die("%s: expected variant name in opgroup '%s'", wave_where(L->tok.line), name);
+            if (g->nvariants >= WAVE_MAX_ITEMS) die("%s: too many opgroup variants", wave_where(L->tok.line));
+            strncpy(g->variants[g->nvariants++], L->tok.text, WAVE_MAX_NAME - 1);
+            lex_next(L);
+        }
+        expect(L, TK_RBRACE, "}");
+        if (g->nvariants < 1) die("%s: empty opgroup '%s'", wave_where(nline), name);
+        end_stmt(L);
+        return NULL;
+    }
+
     if (is_kw(L, "unified")) {
         Stmt *s = new_st(ST_UNIFIED, line);
         parse_unified(L, P, s);
@@ -1315,6 +1447,71 @@ Stmt *parse_stmt(Lexer *L, Program *P) {
         add_stmt(P, s);
         end_stmt(L);
         return s;
+    }
+
+    if (is_kw(L, "fate")) {
+        Lexer look = *L;
+        lex_next(&look);
+        if (look.tok.kind == TK_LBRACE) {
+            lex_next(L);
+            lex_next(L);
+            Stmt *s = new_st(ST_FATE_SCOPE, line);
+            s->fate_prefer = -1;
+            skip_nl(L);
+            for (;;) {
+                if (!(is_kw(L, "prefer") || is_kw(L, "limit") || is_kw(L, "observe") || is_kw(L, "field"))) break;
+                Lexer d = *L;
+                lex_next(&d);
+                if (d.tok.kind != TK_LPAREN) break;
+                char dir[WAVE_MAX_NAME];
+                strncpy(dir, L->tok.text, WAVE_MAX_NAME - 1);
+                dir[WAVE_MAX_NAME - 1] = 0;
+                int dline = L->tok.line;
+                lex_next(L);
+                lex_next(L);
+                if (strcmp(dir, "prefer") == 0) {
+                    if (L->tok.kind != TK_IDENT) die("%s: expected prefer argument", wave_where(dline));
+                    if (strcmp(L->tok.text, "speed") == 0) s->fate_prefer = 0;
+                    else if (strcmp(L->tok.text, "quality") == 0) s->fate_prefer = 1;
+                    else if (strcmp(L->tok.text, "size") == 0) s->fate_prefer = 2;
+                    else if (strcmp(L->tok.text, "balanced") == 0) s->fate_prefer = 3;
+                    else die("%s: bad prefer argument '%s'", wave_where(L->tok.line), L->tok.text);
+                    lex_next(L);
+                    s->fate_flags |= 1;
+                } else if (strcmp(dir, "limit") == 0) {
+                    s->size = ce_or(L);
+                    s->fate_flags |= 2;
+                } else if (strcmp(dir, "observe") == 0) {
+                    s->observe = ce_or(L);
+                    s->fate_flags |= 4;
+                } else {
+                    s->field.i = (double)ce_or(L);
+                    expect(L, TK_COMMA, ",");
+                    s->field.e = (double)ce_or(L);
+                    expect(L, TK_COMMA, ",");
+                    s->field.r = (double)ce_or(L);
+                    s->fate_flags |= 8;
+                }
+                expect(L, TK_RPAREN, ")");
+                end_stmt(L);
+                skip_nl(L);
+            }
+            while (L->tok.kind != TK_RBRACE && L->tok.kind != TK_EOF) {
+                Program tmp = {0};
+                Stmt *st = parse_stmt(L, &tmp);
+                (void)st;
+                if (tmp.n) {
+                    s->body = realloc(s->body, (size_t)(s->nbody + 1) * sizeof(Stmt *));
+                    if (!s->body) die("out of memory");
+                    s->body[s->nbody++] = tmp.items[0];
+                    free(tmp.items);
+                }
+                skip_nl(L);
+            }
+            expect(L, TK_RBRACE, "}");
+            add_stmt(P, s);
+            return s;
+        }
     }
     if (is_kw(L, "fate")) {
         Lexer look = *L;
@@ -1677,11 +1874,66 @@ Stmt *parse_stmt(Lexer *L, Program *P) {
     return NULL;
 }
 
+
+static void finish_opgroups(Program *P) {
+    for (int gi = 0; gi < g_ngroups; gi++) {
+        OpGroup *g = &g_groups[gi];
+        for (int v = 0; v < g->nvariants; v++) {
+            if (!fn_find(P, g->variants[v]))
+                die("%s: opgroup '%s' variant '%s' is not a defined function", wave_where(g->line), g->name, g->variants[v]);
+        }
+        char sel[WAVE_MAX_NAME];
+        snprintf(sel, sizeof(sel), "%s_select", g->name);
+        if (fn_find(P, g->name)) die("%s: opgroup '%s' collides with function '%s'", wave_where(g->line), g->name, g->name);
+        if (fn_find(P, sel)) die("%s: generated function '%s' collides with an existing function", wave_where(g->line), sel);
+        if (const_find(g->name, NULL) || struct_find(g->name))
+            die("%s: opgroup '%s' collides with an existing symbol", wave_where(g->line), g->name);
+
+        Stmt *fs = make_fn(sel, g->line);
+        strncpy(fs->params[fs->nparams++], "idx", WAVE_MAX_NAME - 1);
+        for (int i = 0; i < g->nparams; i++) strncpy(fs->params[fs->nparams++], g->params[i], WAVE_MAX_NAME - 1);
+        const char *args[WAVE_MAX_ARGS];
+        for (int i = 0; i < g->nparams; i++) args[i] = g->params[i];
+        for (int v = 0; v < g->nvariants; v++) {
+            Stmt *w = new_st(ST_WHEN, g->line);
+            Expr *cmp = new_ex(EX_BIN, g->line);
+            strcpy(cmp->op, "==");
+            cmp->a = ex_var("idx", g->line);
+            cmp->b = new_ex(EX_INT, g->line);
+            cmp->b->ival = v;
+            w->a = cmp;
+            Stmt *ret = new_st(ST_RET, g->line);
+            ret->a = ex_call(g->variants[v], g->line, args, g->nparams);
+            w->body = xmalloc(sizeof(Stmt *));
+            w->body[0] = ret;
+            w->nbody = 1;
+            add_body(fs, w);
+        }
+        Stmt *def = new_st(ST_RET, g->line);
+        def->a = ex_call(g->variants[0], g->line, args, g->nparams);
+        add_body(fs, def);
+        register_fn(P, fs);
+
+        Stmt *fn = make_fn(g->name, g->line);
+        for (int i = 0; i < g->nparams; i++) strncpy(fn->params[fn->nparams++], g->params[i], WAVE_MAX_NAME - 1);
+        Stmt *ret = new_st(ST_RET, g->line);
+        Expr *call = new_ex(EX_CALL, g->line);
+        strncpy(call->name, sel, WAVE_MAX_NAME - 1);
+        call->args[call->nargs++] = new_ex(EX_INT, g->line);
+        call->args[0]->ival = 0;
+        for (int i = 0; i < g->nparams; i++) call->args[call->nargs++] = ex_var(g->params[i], g->line);
+        ret->a = call;
+        add_body(fn, ret);
+        register_fn(P, fn);
+    }
+}
+
 Program *parse_program(Lexer *L) {
     Program *P = xmalloc(sizeof(Program));
     g_root = P;
     g_nconsts = 0;
     g_nstructs = 0;
+    g_ngroups = 0;
     P->field.i = P->field.e = P->field.r = 0.5;
     P->fate_on = 1;
     skip_nl(L);
@@ -1690,5 +1942,6 @@ Program *parse_program(Lexer *L) {
         skip_nl(L);
     }
     check_symbols(P);
+    finish_opgroups(P);
     return P;
 }

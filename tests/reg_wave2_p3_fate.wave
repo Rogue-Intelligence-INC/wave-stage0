@@ -1,0 +1,22 @@
+fate on
+fate {
+    prefer(speed)
+    limit(1000)
+    observe(1)
+    field(2, 1, 2)
+    io.out(1)
+    fate {
+        prefer(quality)
+        mem.w8(0, 7)
+        io.out(mem.r8(0))
+    }
+    io.out(2)
+}
+fate off
+fate {
+    prefer(balanced)
+    io.out(3)
+}
+fn p3_entry {
+    -> 0
+}

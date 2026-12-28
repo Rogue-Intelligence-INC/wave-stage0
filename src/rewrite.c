@@ -70,6 +70,30 @@ static void add_item(Op *seq, Op *item) {
 }
 
 
+
+static int fate_effect_pins(Op *o) {
+    if (!o) return 0;
+    if (o->kind == OP_EFFECT) {
+        const IntrinsicSpec *sp = intrinsic_lookup(o->sys);
+        if (!sp && o->sys[0]) {
+            char buf[80];
+            snprintf(buf, sizeof(buf), "syscall.%s", o->sys);
+            sp = intrinsic_lookup(buf);
+        }
+        if (sp && (sp->effect_class == EFF_DEVICE || sp->effect_class == EFF_SYS ||
+                   sp->effect_class == EFF_IO || sp->effect_class == EFF_SERIAL))
+            return 1;
+        if (strcmp(o->sys, "outnum") == 0 || strcmp(o->sys, "outstr") == 0 || strcmp(o->sys, "byte") == 0 ||
+            strcmp(o->sys, "emit") == 0)
+            return 1;
+        if (!sp) return 1;
+    }
+    if (fate_effect_pins(o->a) || fate_effect_pins(o->b) || fate_effect_pins(o->c)) return 1;
+    for (int i = 0; i < o->nlist; i++) if (fate_effect_pins(o->list[i])) return 1;
+    for (int i = 0; i < o->nargs; i++) if (fate_effect_pins(o->args[i])) return 1;
+    return 0;
+}
+
 static Op *rw_expr(Expr *e, Op *fr);
 static Op *rw_mem_read(const char *alias, Expr *addr, Op *fr) {
     if (strcmp(alias, "peek") == 0) {
@@ -536,6 +560,18 @@ static Op *rw_stmt(Stmt *s, Op *fr) {
     }
     case ST_UNIFIED:
         return new_op(OP_SEQ);
+    case ST_FATE_SCOPE: {
+        Op *o = new_op(OP_FRAME);
+        o->frame = FR_FATE;
+        o->a = rw_block(s->body, s->nbody, fr);
+        o->fate_prefer = s->fate_prefer;
+        o->fate_flags = s->fate_flags;
+        o->fate_limit = s->size;
+        o->fate_observe = s->observe;
+        o->fate_field = s->field;
+        o->fate_pinned = fate_effect_pins(o->a);
+        return o;
+    }
     case ST_FATE: {
         Op *o = new_op(OP_EFFECT);
         strcpy(o->sys, s->fate_on ? "fate_on" : "fate_off");

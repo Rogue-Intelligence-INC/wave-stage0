@@ -1095,6 +1095,10 @@ static void emit_node(Ctx *C, Op *o) {
             C->loop_depth--;
             return;
         }
+        if (o->frame == FR_FATE) {
+            emit_node(C, o->a);
+            return;
+        }
         die("unexpected frame in node");
         return;
     default:
