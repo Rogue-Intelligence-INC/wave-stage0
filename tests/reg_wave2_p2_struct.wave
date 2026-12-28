@@ -1,0 +1,40 @@
+struct Inner {
+    a: u16
+    b: u8
+}
+
+struct FateSlot {
+    gen: u32,
+    flags: u32;
+    score: u64
+    tag: u8
+    pad: u8[7]
+    inner: Inner
+    many: Inner[2]
+}
+
+const SLOTS_BYTES = FateSlot.size * 16
+const GEN_OFF = FateSlot.gen
+buf slot_pool FateSlot.size
+buf slots SLOTS_BYTES
+
+out FateSlot.gen
+out FateSlot.flags
+out FateSlot.score
+out FateSlot.tag
+out FateSlot.pad
+out FateSlot.inner
+out FateSlot.many
+out FateSlot.size
+out Inner.size
+out SLOTS_BYTES
+out GEN_OFF
+
+poke32(slot_pool + FateSlot.gen, 7)
+poke32(slot_pool + FateSlot.flags, 9)
+out peek32(slot_pool + FateSlot.gen)
+out peek32(slot_pool + FateSlot.flags)
+fn p2_entry {
+    -> 0
+}
+

@@ -2,6 +2,8 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
+#include <limits.h>
 
 static void skip_nl(Lexer *L) {
     while (L->tok.kind == TK_NL) lex_next(L);
@@ -21,6 +23,9 @@ static void end_stmt(Lexer *L) {
     die("line %d: expected end of statement", L->tok.line);
 }
 
+typedef struct StructDef StructDef;
+static StructDef *struct_find(const char *name);
+static int struct_member(const char *sname, const char *field, int64_t *out, int line);
 static Expr *parse_expr(Lexer *L);
 static void skip_nl(Lexer *L);
 
@@ -75,6 +80,14 @@ static Expr *parse_postfix(Lexer *L, Expr *e) {
                     }
                 }
                 expect(L, TK_RPAREN, ")");
+                e = n;
+                continue;
+            }
+            if (e->kind == EX_VAR && struct_find(e->name)) {
+                int64_t mv;
+                struct_member(e->name, field, &mv, line);
+                Expr *n = new_ex(EX_INT, line);
+                n->ival = mv;
                 e = n;
                 continue;
             }
@@ -776,6 +789,74 @@ static void parse_unified(Lexer *L, Program *P, Stmt *s) {
 }
 
 
+
+/* ---- Wave v2 Phase 2: compile-time struct layouts ---- */
+typedef struct {
+    char name[WAVE_MAX_NAME];
+    int64_t offset;
+} StructField;
+
+typedef struct StructDef {
+    char name[WAVE_MAX_NAME];
+    int line;
+    int64_t size;
+    StructField *fields;
+    int nfields, fields_cap;
+} StructDef;
+
+static StructDef *g_structs;
+static int g_nstructs, g_structs_cap;
+
+static StructDef *struct_find(const char *name) {
+    for (int i = 0; i < g_nstructs; i++) {
+        if (strcmp(g_structs[i].name, name) == 0) return &g_structs[i];
+    }
+    return NULL;
+}
+
+static int struct_member(const char *sname, const char *field, int64_t *out, int line) {
+    StructDef *st = struct_find(sname);
+    if (!st) return 0;
+    if (strcmp(field, "size") == 0) {
+        if (out) *out = st->size;
+        return 1;
+    }
+    for (int i = 0; i < st->nfields; i++) {
+        if (strcmp(st->fields[i].name, field) == 0) {
+            if (out) *out = st->fields[i].offset;
+            return 1;
+        }
+    }
+    die("%s: unknown field '%s' of struct '%s'", wave_where(line), field, sname);
+    return 0;
+}
+
+static int scalar_size(const char *t) {
+    if (strcmp(t, "u8") == 0 || strcmp(t, "i8") == 0 || strcmp(t, "byte") == 0) return 1;
+    if (strcmp(t, "u16") == 0 || strcmp(t, "i16") == 0) return 2;
+    if (strcmp(t, "u32") == 0 || strcmp(t, "i32") == 0) return 4;
+    if (strcmp(t, "u64") == 0 || strcmp(t, "i64") == 0 || strcmp(t, "int") == 0) return 8;
+    return 0;
+}
+
+static void struct_add_field(StructDef *st, const char *name, int64_t offset, int line) {
+    for (int i = 0; i < st->nfields; i++) {
+        if (strcmp(st->fields[i].name, name) == 0)
+            die("%s: duplicate field '%s' in struct '%s'", wave_where(line), name, st->name);
+    }
+    if (strcmp(name, "size") == 0)
+        die("%s: field 'size' is reserved in struct '%s'", wave_where(line), st->name);
+    if (st->nfields >= st->fields_cap) {
+        st->fields_cap = st->fields_cap ? st->fields_cap * 2 : 8;
+        st->fields = realloc(st->fields, (size_t)st->fields_cap * sizeof(StructField));
+        if (!st->fields) die("out of memory");
+    }
+    strncpy(st->fields[st->nfields].name, name, WAVE_MAX_NAME - 1);
+    st->fields[st->nfields].name[WAVE_MAX_NAME - 1] = 0;
+    st->fields[st->nfields].offset = offset;
+    st->nfields++;
+}
+
 /* ---- Wave v2 Phase 1: compile-time const expressions ---- */
 static int64_t ce_or(Lexer *L);
 
@@ -793,9 +874,19 @@ static int64_t ce_primary(Lexer *L) {
     }
     if (t.kind == TK_IDENT) {
         int64_t v;
-        if (!const_find(t.text, &v))
-            die("%s: const expression uses '%s', which is not an integer literal or a previously defined const", wave_where(t.line), t.text);
+        char name[WAVE_MAX_NAME];
+        strncpy(name, t.text, WAVE_MAX_NAME - 1);
+        name[WAVE_MAX_NAME - 1] = 0;
         lex_next(L);
+        if (L->tok.kind == TK_DOT && struct_find(name)) {
+            lex_next(L);
+            if (L->tok.kind != TK_IDENT) die("%s: expected field name of struct '%s'", wave_where(t.line), name);
+            struct_member(name, L->tok.text, &v, L->tok.line);
+            lex_next(L);
+            return v;
+        }
+        if (!const_find(name, &v))
+            die("%s: const expression uses '%s', which is not an integer literal or a previously defined const", wave_where(t.line), name);
         return v;
     }
     die("%s: expected integer constant expression", wave_where(t.line));
@@ -967,6 +1058,13 @@ static void check_symbols(Program *P) {
                 wave_where(g_const_lines[i]), g_consts[i], t->kind, t->name, wave_where(t->line));
         }
     }
+    for (int i = 0; i < g_nstructs; i++) {
+        const TopName *t = top_find(g_structs[i].name);
+        if (t) {
+            die("%s: struct '%s' collides with %s '%s' declared at %s",
+                wave_where(g_structs[i].line), g_structs[i].name, t->kind, t->name, wave_where(t->line));
+        }
+    }
     for (Stmt *f = P->fns; f; f = f->next_fn) {
         for (int i = 0; i < f->nparams; i++) {
             if (const_find(f->params[i], NULL)) {
@@ -978,6 +1076,10 @@ static void check_symbols(Program *P) {
         if (t) {
             die("%s: function '%s' collides with %s '%s' declared at %s",
                 wave_where(f->line), f->name, t->kind, t->name, wave_where(t->line));
+        }
+        if (struct_find(f->name)) {
+            die("%s: function '%s' collides with struct '%s'",
+                wave_where(f->line), f->name, f->name);
         }
         for (int i = 0; i < g_nconsts; i++) {
             if (strcmp(g_consts[i], f->name) == 0) {
@@ -1000,6 +1102,7 @@ static void parse_const_decl(Lexer *L, Program *P) {
     if (L->tok.kind != TK_EQ) die("%s: expected = in const declaration of '%s'", wave_where(L->tok.line), name);
     lex_next(L);
     if (const_find(name, NULL)) die("%s: const '%s' is already defined", wave_where(nline), name);
+    if (struct_find(name)) die("%s: const '%s' collides with struct '%s'", wave_where(nline), name, name);
     if (fn_find(P, name)) die("%s: const '%s' collides with function '%s'", wave_where(nline), name, name);
     if (g_root) {
         g_ntops = 0;
@@ -1012,11 +1115,85 @@ static void parse_const_decl(Lexer *L, Program *P) {
     end_stmt(L);
 }
 
+
+static void parse_struct_decl(Lexer *L, Program *P) {
+    int line = L->tok.line;
+    lex_next(L);
+    if (L->tok.kind != TK_IDENT) die("%s: expected struct name", wave_where(line));
+    char name[WAVE_MAX_NAME];
+    strncpy(name, L->tok.text, WAVE_MAX_NAME - 1);
+    name[WAVE_MAX_NAME - 1] = 0;
+    int nline = L->tok.line;
+    lex_next(L);
+    if (struct_find(name)) die("%s: duplicate struct '%s'", wave_where(nline), name);
+    if (const_find(name, NULL)) die("%s: struct '%s' collides with const '%s'", wave_where(nline), name, name);
+    if (fn_find(P, name)) die("%s: struct '%s' collides with function '%s'", wave_where(nline), name, name);
+    if (g_root) {
+        g_ntops = 0;
+        collect_tops(g_root->items, g_root->n);
+        const TopName *t = top_find(name);
+        if (t) die("%s: struct '%s' collides with %s '%s' declared at %s", wave_where(nline), name, t->kind, t->name, wave_where(t->line));
+    }
+    if (L->tok.kind != TK_LBRACE) die("%s: expected { in struct '%s'", wave_where(L->tok.line), name);
+    lex_next(L);
+
+    if (g_nstructs >= g_structs_cap) {
+        g_structs_cap = g_structs_cap ? g_structs_cap * 2 : 16;
+        g_structs = realloc(g_structs, (size_t)g_structs_cap * sizeof(StructDef));
+        if (!g_structs) die("out of memory");
+    }
+    StructDef *st = &g_structs[g_nstructs++];
+    memset(st, 0, sizeof(*st));
+    strncpy(st->name, name, WAVE_MAX_NAME - 1);
+    st->line = nline;
+
+    for (;;) {
+        while (L->tok.kind == TK_NL || L->tok.kind == TK_COMMA || L->tok.kind == TK_SEMI) lex_next(L);
+        if (L->tok.kind == TK_RBRACE) break;
+        if (L->tok.kind != TK_IDENT) die("%s: expected field name in struct '%s'", wave_where(L->tok.line), name);
+        char fname[WAVE_MAX_NAME];
+        strncpy(fname, L->tok.text, WAVE_MAX_NAME - 1);
+        fname[WAVE_MAX_NAME - 1] = 0;
+        int fline = L->tok.line;
+        lex_next(L);
+        if (L->tok.kind != TK_COLON) die("%s: expected : after field '%s'", wave_where(L->tok.line), fname);
+        lex_next(L);
+        if (L->tok.kind != TK_IDENT) die("%s: expected field type for '%s'", wave_where(L->tok.line), fname);
+        char tname[WAVE_MAX_NAME];
+        strncpy(tname, L->tok.text, WAVE_MAX_NAME - 1);
+        tname[WAVE_MAX_NAME - 1] = 0;
+        int tline = L->tok.line;
+        lex_next(L);
+        int64_t elem = scalar_size(tname);
+        if (!elem) {
+            StructDef *nested = struct_find(tname);
+            if (!nested) die("%s: unknown field type '%s'", wave_where(tline), tname);
+            elem = nested->size;
+        }
+        int64_t count = 1;
+        if (L->tok.kind == TK_LBRACK) {
+            lex_next(L);
+            count = ce_or(L);
+            if (count <= 0) die("%s: non-positive array length for field '%s'", wave_where(fline), fname);
+            expect(L, TK_RBRACK, "]");
+        }
+        if (elem > 0 && count > (INT64_MAX / elem)) die("%s: struct field '%s' is too large", wave_where(fline), fname);
+        struct_add_field(st, fname, st->size, fline);
+        st->size += elem * count;
+    }
+    expect(L, TK_RBRACE, "}");
+    end_stmt(L);
+}
+
 Stmt *parse_stmt(Lexer *L, Program *P) {
     skip_nl(L);
     int line = L->tok.line;
     if (is_kw(L, "const")) {
         parse_const_decl(L, P);
+        return NULL;
+    }
+    if (is_kw(L, "struct")) {
+        parse_struct_decl(L, P);
         return NULL;
     }
     if (is_kw(L, "unified")) {
@@ -1278,15 +1455,13 @@ Stmt *parse_stmt(Lexer *L, Program *P) {
         Stmt *s = new_st(ST_BUF, line);
         strncpy(s->name, L->tok.text, WAVE_MAX_NAME - 1);
         lex_next(L);
-        if (L->tok.kind == TK_INT) {
-            s->size = L->tok.ival;
-            lex_next(L);
-        } else if (L->tok.kind == TK_IDENT && const_find(L->tok.text, &s->size)) {
-            lex_next(L);
+        if (L->tok.kind == TK_INT || L->tok.kind == TK_IDENT || L->tok.kind == TK_LPAREN || L->tok.kind == TK_MINUS) {
+            s->size = ce_or(L);
         } else {
             die("line %d: expected buf size", line);
         }
         if (const_find(s->name, NULL)) die("%s: buf '%s' collides with const '%s'", wave_where(line), s->name, s->name);
+        if (struct_find(s->name)) die("%s: buf '%s' collides with struct '%s'", wave_where(line), s->name, s->name);
         add_stmt(P, s);
         end_stmt(L);
         return s;
@@ -1506,6 +1681,7 @@ Program *parse_program(Lexer *L) {
     Program *P = xmalloc(sizeof(Program));
     g_root = P;
     g_nconsts = 0;
+    g_nstructs = 0;
     P->field.i = P->field.e = P->field.r = 0.5;
     P->fate_on = 1;
     skip_nl(L);

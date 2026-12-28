@@ -1,4 +1,5 @@
 #include "wave.h"
+#include "intrinsic.h"
 #include "gpu.h"
 
 #include <stdio.h>
@@ -66,6 +67,51 @@ static void add_item(Op *seq, Op *item) {
     seq->list = realloc(seq->list, (size_t)(seq->nlist + 1) * sizeof(Op *));
     if (!seq->list) die("out of memory");
     seq->list[seq->nlist++] = item;
+}
+
+
+static Op *rw_expr(Expr *e, Op *fr);
+static Op *rw_mem_read(const char *alias, Expr *addr, Op *fr) {
+    if (strcmp(alias, "peek") == 0) {
+        Op *r = new_op(OP_REF);
+        r->ref = REF_MEM;
+        r->a = rw_expr(addr, fr);
+        Op *o = new_op(OP_LOAD8);
+        o->a = r;
+        return o;
+    }
+    if (strcmp(alias, "peek32") == 0) {
+        Op *o = new_op(OP_PEEK32);
+        o->a = rw_expr(addr, fr);
+        return o;
+    }
+    Op *o = new_op(OP_PEEK64);
+    o->a = rw_expr(addr, fr);
+    return o;
+}
+
+static Op *rw_mem_write(const char *alias, Expr *addr, Expr *val, Op *fr) {
+    if (strcmp(alias, "poke") == 0) {
+        Op *r = new_op(OP_REF);
+        r->ref = REF_MEM;
+        r->a = rw_expr(addr, fr);
+        Op *o = new_op(OP_STORE8);
+        o->a = r;
+        o->b = rw_expr(val, fr);
+        return o;
+    }
+    Op *o = new_op(strcmp(alias, "poke32") == 0 ? OP_POKE32 : OP_POKE64);
+    o->a = rw_expr(addr, fr);
+    o->b = rw_expr(val, fr);
+    return o;
+}
+
+static const char *intrinsic_method_alias(Expr *recv, const char *method) {
+    char full[WAVE_MAX_NAME];
+    if (!recv || recv->kind != EX_VAR || !method) return NULL;
+    if (strlen(recv->name) + strlen(method) + 2 > sizeof(full)) return NULL;
+    snprintf(full, sizeof(full), "%s.%s", recv->name, method);
+    return intrinsic_alias(full);
 }
 
 static Op *rw_expr(Expr *e, Op *fr);
@@ -163,16 +209,7 @@ static Op *rw_expr(Expr *e, Op *fr) {
         return o;
     }
     case EX_CALL: {
-        if (strncmp(e->name, "tile.", 5) == 0 || strncmp(e->name, "fate.", 5) == 0 || strncmp(e->name, "gpu.", 4) == 0 ||
-            strncmp(e->name, "db.", 3) == 0 || strncmp(e->name, "draw.", 5) == 0 || strncmp(e->name, "window.", 7) == 0 ||
-            strncmp(e->name, "component.", 10) == 0 || strncmp(e->name, "gui.", 4) == 0 || strncmp(e->name, "keep.", 5) == 0 ||
-            strncmp(e->name, "event.", 6) == 0 || strncmp(e->name, "shape.", 6) == 0 || strncmp(e->name, "pixel.", 6) == 0 ||
-            strncmp(e->name, "layout.", 7) == 0 || strncmp(e->name, "gradient.", 9) == 0 ||
-            strncmp(e->name, "ui.", 3) == 0 || strcmp(e->name, "render") == 0 || strcmp(e->name, "save") == 0 ||
-            strncmp(e->name, "platform.", 9) == 0 || strncmp(e->name, "compat.", 7) == 0 ||
-            strncmp(e->name, "bridge.", 7) == 0 || strncmp(e->name, "bare.", 5) == 0 ||
-            strncmp(e->name, "fs.", 3) == 0 || strncmp(e->name, "sys.", 4) == 0 ||
-            strncmp(e->name, "gl.", 3) == 0) {
+        if (intrinsic_call_is_effect(e->name)) {
             Op *o = new_op(OP_EFFECT);
             strncpy(o->sys, e->name, sizeof(o->sys) - 1);
             o->nargs = e->nargs;
@@ -202,16 +239,19 @@ static Op *rw_expr(Expr *e, Op *fr) {
         return o;
     }
     case EX_MCALL: {
-        int ns = e->a && e->a->kind == EX_VAR &&
-                 (strcmp(e->a->name, "window") == 0 || strcmp(e->a->name, "component") == 0 ||
-                  strcmp(e->a->name, "gui") == 0 || strcmp(e->a->name, "draw") == 0 ||
-                  strcmp(e->a->name, "db") == 0 || strcmp(e->a->name, "keep") == 0 ||
-                  strcmp(e->a->name, "event") == 0 || strcmp(e->a->name, "shape") == 0 ||
-                  strcmp(e->a->name, "layout") == 0 || strcmp(e->a->name, "pixel") == 0 ||
-                  strcmp(e->a->name, "graphics") == 0 || strcmp(e->a->name, "gradient") == 0 ||
-                  strcmp(e->a->name, "ui") == 0 || strcmp(e->a->name, "platform") == 0 ||
-                  strcmp(e->a->name, "compat") == 0 || strcmp(e->a->name, "bridge") == 0 ||
-                  strcmp(e->a->name, "fs") == 0 || strcmp(e->a->name, "sys") == 0);
+        const char *alias = intrinsic_method_alias(e->a, e->name);
+        if (alias) {
+            if (strcmp(alias, "peek") == 0 || strcmp(alias, "peek32") == 0 || strcmp(alias, "peek64") == 0) {
+                if (e->nargs != 1) die("%s: %s.%s needs 1 arg", wave_where(e->line), e->a->name, e->name);
+                return rw_mem_read(alias, e->args[0], fr);
+            }
+            if (strcmp(alias, "poke") == 0 || strcmp(alias, "poke32") == 0 || strcmp(alias, "poke64") == 0) {
+                if (e->nargs != 2) die("%s: %s.%s needs 2 args", wave_where(e->line), e->a->name, e->name);
+                return rw_mem_write(alias, e->args[0], e->args[1], fr);
+            }
+            die("%s: %s.%s is a statement intrinsic", wave_where(e->line), e->a->name, e->name);
+        }
+        int ns = e->a && e->a->kind == EX_VAR && intrinsic_mcall_is_effect(e->a->name, e->name);
         Op *o = new_op(OP_EFFECT);
         if (ns) {
             snprintf(o->sys, sizeof(o->sys), "%s.%s", e->a->name, e->name);
@@ -405,6 +445,33 @@ static Op *rw_stmt(Stmt *s, Op *fr) {
     }
     case ST_CALL: {
         if (s->a) {
+            const char *alias = intrinsic_method_alias(s->a, s->name);
+            if (alias) {
+                if (strcmp(alias, "peek") == 0 || strcmp(alias, "peek32") == 0 || strcmp(alias, "peek64") == 0) {
+                    if (s->nargs != 1) die("%s: %s.%s needs 1 arg", wave_where(s->line), s->a->name, s->name);
+                    return rw_mem_read(alias, s->args[0], fr);
+                }
+                if (strcmp(alias, "poke") == 0 || strcmp(alias, "poke32") == 0 || strcmp(alias, "poke64") == 0) {
+                    if (s->nargs != 2) die("%s: %s.%s needs 2 args", wave_where(s->line), s->a->name, s->name);
+                    return rw_mem_write(alias, s->args[0], s->args[1], fr);
+                }
+                if (strcmp(alias, "out") == 0 || strcmp(alias, "byte") == 0) {
+                    if (s->nargs != 1) die("%s: %s.%s needs 1 arg", wave_where(s->line), s->a->name, s->name);
+                    if (strcmp(alias, "out") == 0 && s->args[0]->kind == EX_STR) {
+                        Op *o = new_op(OP_EFFECT);
+                        strcpy(o->sys, "outstr");
+                        o->str = s->args[0]->str;
+                        o->ival = s->args[0]->ival;
+                        o->ty = TY_STR;
+                        strncpy(o->name, "raw", WAVE_MAX_NAME - 1);
+                        return o;
+                    }
+                    Op *o = new_op(OP_EFFECT);
+                    strcpy(o->sys, strcmp(alias, "out") == 0 ? "outnum" : "byte");
+                    o->a = rw_expr(s->args[0], fr);
+                    return o;
+                }
+            }
             Expr call = {0};
             call.kind = EX_MCALL;
             call.a = s->a;
@@ -413,19 +480,7 @@ static Op *rw_stmt(Stmt *s, Op *fr) {
             for (int i = 0; i < s->nargs; i++) call.args[i] = s->args[i];
             return rw_expr(&call, fr);
         }
-        if (strncmp(s->name, "tile.", 5) == 0 || strncmp(s->name, "gpu.", 4) == 0 ||
-            strncmp(s->name, "db.", 3) == 0 || strncmp(s->name, "draw.", 5) == 0 ||
-            strncmp(s->name, "window.", 7) == 0 || strncmp(s->name, "component.", 10) == 0 ||
-            strncmp(s->name, "gui.", 4) == 0 || strncmp(s->name, "keep.", 5) == 0 ||
-            strncmp(s->name, "event.", 6) == 0 || strncmp(s->name, "shape.", 6) == 0 ||
-            strncmp(s->name, "pixel.", 6) == 0 || strncmp(s->name, "layout.", 7) == 0 ||
-            strncmp(s->name, "gradient.", 9) == 0 ||
-            strncmp(s->name, "ui.", 3) == 0 ||
-            strcmp(s->name, "render") == 0 || strcmp(s->name, "save") == 0 ||
-            strncmp(s->name, "platform.", 9) == 0 || strncmp(s->name, "compat.", 7) == 0 ||
-            strncmp(s->name, "bridge.", 7) == 0 || strncmp(s->name, "bare.", 5) == 0 ||
-            strncmp(s->name, "fs.", 3) == 0 || strncmp(s->name, "sys.", 4) == 0 ||
-            strncmp(s->name, "fate.", 5) == 0 || strncmp(s->name, "gl.", 3) == 0) {
+        if (intrinsic_call_is_effect(s->name)) {
             Op *o = new_op(OP_EFFECT);
             strncpy(o->sys, s->name, sizeof(o->sys) - 1);
             o->nargs = s->nargs;

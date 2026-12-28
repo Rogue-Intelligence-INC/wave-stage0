@@ -1,4 +1,5 @@
 #include "wave.h"
+#include "intrinsic.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -149,6 +150,18 @@ int main(int argc, char **argv) {
     int fmt = 0;
     int statik = 0;
     for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--list-intrinsics") == 0) {
+            for (int k = 0; k < intrinsic_count(); k++) {
+                const IntrinsicSpec *sp = intrinsic_at(k);
+                printf("%s min=%d max=%d effect=%s ordering=%s%s%s\n",
+                       sp->name, sp->min_args, sp->max_args,
+                       intrinsic_effect_name(sp->effect_class),
+                       intrinsic_ordering_name(sp->ordering),
+                       sp->alias ? " alias=" : "",
+                       sp->alias ? sp->alias : "");
+            }
+            return 0;
+        }
         if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) out = argv[++i];
         else if (strcmp(argv[i], "--elf") == 0) fmt = 1;
         else if (strcmp(argv[i], "--pe") == 0) fmt = 2;

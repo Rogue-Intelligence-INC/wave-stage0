@@ -1,0 +1,21 @@
+buf mem_area 32
+mem.w8(mem_area, 17)
+out mem.r8(mem_area)
+mem.poke(mem_area + 1, 18)
+out mem.peek(mem_area + 1)
+mem.w32(mem_area + 4, 305419896)
+out mem.r32(mem_area + 4)
+mem.poke32(mem_area + 8, 42)
+out mem.peek32(mem_area + 8)
+mem.w64(mem_area + 16, 99)
+out mem.r64(mem_area + 16)
+mem.poke64(mem_area + 24, 123)
+out mem.peek64(mem_area + 24)
+io.out(55)
+io.byte(65)
+poke(mem_area, 3)
+out peek(mem_area)
+fn p2_entry {
+    -> 0
+}
+
