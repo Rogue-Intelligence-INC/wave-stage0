@@ -36,6 +36,10 @@ typedef struct {
     size_t str_cursor;
     int64_t buf_bump;
     int64_t heap_base;
+    int64_t buf_end;
+    int64_t glob_base;
+    int64_t glob_stride;
+    int nglob;
     size_t out_i64_off;
     size_t rt_fail, rt_alloc, rt_make_str, rt_unbox, rt_truth;
     size_t rt_alu, rt_cmp, rt_out, rt_index, rt_index_set;
@@ -95,6 +99,11 @@ static inline void ctx_loop_break(Ctx *C, int d) {
     }
 }
 
+/* Lay out the module's global table right after its static data
+ * (bufs + string pool), sized from the actual global count, and set
+ * C->heap_base to the end of that table. Dies on any overlap. */
+void layout_globals(Ctx *C, int count, int64_t stride, int64_t data_end);
+uint64_t global_addr(Ctx *C, int idx);
 void grow(Image *m, size_t need);
 void e8(Ctx *C, uint8_t b);
 void e32(Ctx *C, uint32_t v);

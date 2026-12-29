@@ -29,12 +29,12 @@ static int global_index(Ctx *C, const char *name) {
 }
 
 static void load_global(Ctx *C, int idx) {
-    e8(C, 0x48); e8(C, 0xbb); e64(C, WAVE_MEM_BASE + 0xD0000ull + (uint64_t)idx * 8);
+    e8(C, 0x48); e8(C, 0xbb); e64(C, global_addr(C, idx));
     e8(C, 0x48); e8(C, 0x8b); e8(C, 0x03);
 }
 
 static void store_global(Ctx *C, int idx) {
-    e8(C, 0x48); e8(C, 0xbb); e64(C, WAVE_MEM_BASE + 0xD0000ull + (uint64_t)idx * 8);
+    e8(C, 0x48); e8(C, 0xbb); e64(C, global_addr(C, idx));
     e8(C, 0x48); e8(C, 0x89); e8(C, 0x03);
 }
 
@@ -70,6 +70,8 @@ static void store_name(Ctx *C, const char *name) {
 }
 
 static int stack_slots(Ctx *C) {
+    /* Program-frame names live in the global table, never on the stack. */
+    if (C->frame->frame == FR_PROG) return 0;
     int n = C->frame->nlocals;
     if (C->img->dense) n = n > 4 ? n - 4 : 0;
     return n;
@@ -415,7 +417,7 @@ static void emit_eval(Ctx *C, Op *o) {
         if (o->ival == 1 && o->ref == REF_BUF) {
             int64_t off = C->buf_bump;
             C->buf_bump += o->bufsize;
-            if (C->buf_bump > (int64_t)WAVE_MEM_SIZE) die("linear memory overflow");
+            if (C->buf_bump > C->buf_end) die("static bufs overlap the global table");
             mov_rax_imm(C, off);
             return;
         }
@@ -1130,9 +1132,8 @@ void derive_x86_64_static(Op *root, Field field, Image *img, const char *native_
     C.native_entry = native_entry != NULL;
     C.buf_bump = WAVE_OS_RESERVE + scan_bufs(root);
     if (C.buf_bump > (int64_t)WAVE_MEM_SIZE) die("linear memory overflow");
-    C.heap_base = (C.buf_bump + 15) & ~15;
-    if (C.heap_base < WAVE_OS_RESERVE) C.heap_base = WAVE_OS_RESERVE;
-    if (C.heap_base >= 0xCF000) die("linear memory overflow");
+    C.buf_end = C.buf_bump;
+    layout_globals(&C, root->list[1]->nlocals, 8, C.buf_bump);
     C.buf_bump = WAVE_OS_RESERVE;
 
     if (!native_entry) {

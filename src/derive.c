@@ -1,5 +1,9 @@
 #include "derive_priv.h"
 #include "os.h"
+#include "fate.h"
+#include "tile.h"
+#include "lang.h"
+#include "gpu.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +33,61 @@ void patch32(Ctx *C, size_t at, uint32_t v) {
     C->img->code[at + 1] = (uint8_t)(v >> 8);
     C->img->code[at + 2] = (uint8_t)(v >> 16);
     C->img->code[at + 3] = (uint8_t)(v >> 24);
+}
+
+typedef struct { const char *name; int64_t lo, hi; } MemSpan;
+
+/* Linear memory layout of a compiled module:
+ *   [0, WAVE_OS_RESERVE)              OS bridge
+ *   [WAVE_OS_RESERVE, data_end)       static bufs + string pool
+ *   [glob_base, glob_base + n*stride) global table, sized per module
+ *   [heap_base, WAVE_TILE_ARENA_END)  Tile heap
+ *   fixed runtime slot blocks above WAVE_TILE_ARENA_END. */
+void layout_globals(Ctx *C, int count, int64_t stride, int64_t data_end) {
+    if (count < 0 || stride <= 0 || data_end < WAVE_OS_RESERVE)
+        die("invalid global table layout (count %d, stride %lld, data end 0x%llx)",
+            count, (long long)stride, (unsigned long long)data_end);
+    int64_t base = (data_end + 15) & ~(int64_t)15;
+    int64_t end = base + (int64_t)count * stride;
+    int64_t heap = (end + 15) & ~(int64_t)15;
+    int64_t limit = (int64_t)WAVE_TILE_ARENA_END;
+    if (heap >= limit)
+        die("linear memory overflow: %d globals (%lld bytes at 0x%llx..0x%llx) collide with the runtime heap cell at 0x%llx",
+            count, (long long)(end - base), (unsigned long long)base,
+            (unsigned long long)end, (unsigned long long)limit);
+    MemSpan spans[] = {
+        {"os bridge", 0, WAVE_OS_RESERVE},
+        {"static data", WAVE_OS_RESERVE, data_end},
+        {"global table", base, end},
+        {"tile heap", heap, limit},
+        {"heap cell", limit, limit + 0x18},
+        {"fate slots", (int64_t)WAVE_FATE_OFF, (int64_t)WAVE_FATE_OFF + FATE_SLOT_FRAME_DT + 8},
+        {"tile slots", (int64_t)WAVE_TILE_OFF, (int64_t)WAVE_TILE_OFF + TILE_POOL_BASE + TILE_POOL_COUNT * TILE_POOL_STRIDE},
+        {"lang slots", (int64_t)WAVE_LANG_OFF, (int64_t)WAVE_LANG_OFF + 8},
+        {"gpu slots", (int64_t)WAVE_GPU_OFF, (int64_t)WAVE_GPU_OFF + 8},
+        {"argv page", 0xF0000, (int64_t)WAVE_MEM_SIZE},
+    };
+    int n = (int)(sizeof(spans) / sizeof(spans[0]));
+    for (int i = 0; i < n; i++) {
+        if (spans[i].lo < 0 || spans[i].hi < spans[i].lo || spans[i].hi > (int64_t)WAVE_MEM_SIZE)
+            die("linear memory span %s out of bounds", spans[i].name);
+        for (int j = i + 1; j < n; j++) {
+            if (spans[i].lo == spans[i].hi || spans[j].lo == spans[j].hi) continue;
+            if (spans[i].lo < spans[j].hi && spans[j].lo < spans[i].hi)
+                die("linear memory overlap: %s [0x%llx,0x%llx) and %s [0x%llx,0x%llx)",
+                    spans[i].name, (unsigned long long)spans[i].lo, (unsigned long long)spans[i].hi,
+                    spans[j].name, (unsigned long long)spans[j].lo, (unsigned long long)spans[j].hi);
+        }
+    }
+    C->glob_base = base;
+    C->glob_stride = stride;
+    C->nglob = count;
+    C->heap_base = heap;
+}
+
+uint64_t global_addr(Ctx *C, int idx) {
+    if (idx < 0 || idx >= C->nglob) die("global index %d outside table of %d", idx, C->nglob);
+    return WAVE_MEM_BASE + (uint64_t)(C->glob_base + (int64_t)idx * C->glob_stride);
 }
 
 static void add_ro(Image *m, const void *p, size_t n) {
@@ -116,13 +175,13 @@ static int global_index(Ctx *C, const char *name) {
 }
 
 static void load_global(Ctx *C, int idx) {
-    e8(C, 0x48); e8(C, 0xbb); e64(C, WAVE_MEM_BASE + 0xD0000ull + (uint64_t)idx * 16);
+    e8(C, 0x48); e8(C, 0xbb); e64(C, global_addr(C, idx));
     e8(C, 0x48); e8(C, 0x8b); e8(C, 0x03);
     e8(C, 0x48); e8(C, 0x8b); e8(C, 0x53); e8(C, 0x08);
 }
 
 static void store_global(Ctx *C, int idx) {
-    e8(C, 0x48); e8(C, 0xbb); e64(C, WAVE_MEM_BASE + 0xD0000ull + (uint64_t)idx * 16);
+    e8(C, 0x48); e8(C, 0xbb); e64(C, global_addr(C, idx));
     e8(C, 0x48); e8(C, 0x89); e8(C, 0x03);
     e8(C, 0x48); e8(C, 0x89); e8(C, 0x53); e8(C, 0x08);
 }
@@ -159,6 +218,8 @@ static void store_name(Ctx *C, const char *name) {
 }
 
 static int stack_slots(Ctx *C) {
+    /* Program-frame names live in the global table, never on the stack. */
+    if (C->frame->frame == FR_PROG) return 0;
     int n = C->frame->nlocals;
     if (C->img->dense) n = n > 2 ? n - 2 : 0;
     return n;
@@ -594,7 +655,7 @@ static void emit_eval(Ctx *C, Op *o) {
         if (o->ival == 1 && o->ref == REF_BUF) {
             int64_t off = C->buf_bump;
             C->buf_bump += o->bufsize;
-            if (C->buf_bump > (int64_t)WAVE_MEM_SIZE) die("linear memory overflow");
+            if (C->buf_bump > C->buf_end) die("static bufs overlap the global table");
             mov_rax_imm(C, off);
             e8(C, 0x48); e8(C, 0x31); e8(C, 0xd2);
             return;
@@ -1267,6 +1328,7 @@ void derive_x86_64(Op *root, Field field, Image *img) {
     C.img = img;
     C.buf_bump = WAVE_OS_RESERVE + scan_bufs(root);
     if (C.buf_bump > (int64_t)WAVE_MEM_SIZE) die("linear memory overflow");
+    C.buf_end = C.buf_bump;
     g_nspool = 0;
     g_spool_base = (uint64_t)((C.buf_bump + 7) & ~7);
     if (g_spool_base < WAVE_OS_RESERVE) g_spool_base = WAVE_OS_RESERVE;
@@ -1288,9 +1350,7 @@ void derive_x86_64(Op *root, Field field, Image *img) {
         }
         C.str_cursor += (size_t)spool_bytes;
     }
-    C.heap_base = (int64_t)((g_spool_cur + 15) & ~15ull);
-    if (C.heap_base < WAVE_OS_RESERVE) C.heap_base = WAVE_OS_RESERVE;
-    if (C.heap_base >= 0xCF000) die("linear memory overflow");
+    layout_globals(&C, root->list[1]->nlocals, 16, (int64_t)g_spool_cur);
     C.buf_bump = WAVE_OS_RESERVE;
 
     /* _start: pack argv, copy string pool, init heap, then jmp prog */

@@ -8,7 +8,7 @@ buf tival 262144
 buf code 131072
 buf ro 8192
 buf pool 16384
-buf gnm 3072
+buf ghash 512
 buf lnm 3072
 buf fnm 6144
 buf foff 2048
@@ -50,6 +50,8 @@ fn_n = 0
 rule_closed = 0
 str_cur = 0
 buf_bump = 0
+glob_base = 0
+gfix = 0
 out_i64_off = 0
 arglen_off = 0
 argbyte_off = 0
@@ -477,11 +479,29 @@ fn lex {
     add_tok(0, 0, 0)
 }
 
+# Identifier tokens hold a source offset (< 2^24) in bytes 0..2 of their
+# value. The spare bytes carry the global symbol table, so it is bounded
+# only by the token stream: 3..4 = global index, 5..6 = next token + 1.
+fn g_src t {
+    a = tival + t * 8
+    -> peek(a) + peek(a + 1) * 256 + peek(a + 2) * 65536
+}
+fn g_rd t k {
+    a = tival + t * 8 + k
+    -> peek(a) + peek(a + 1) * 256
+}
+fn g_wr t k v {
+    a = tival + t * 8 + k
+    poke(a, v & 255)
+    poke(a + 1, (v >> 8) & 255)
+}
+
 fn kind {
     -> tokk[ti]
 }
 
 fn tval {
+    when tokk[ti] == 2 { -> g_src(ti) }
     -> load64(tival, ti)
 }
 
@@ -620,33 +640,32 @@ fn kw_syscall {
     -> 1
 }
 
-fn g_len i { -> gnm[i * 24 + 23] }
 fn l_len i { -> lnm[i * 24 + 23] }
 fn f_len i { -> fnm[i * 24 + 23] }
 fn c_len i { -> peek(933000 + i * 24 + 23) }
 
+fn g_slot off n {
+    -> (peek(off) * 31 + peek(off + n - 1) * 7 + n) & 255
+}
+
 fn find_global off n {
-    i = 0
+    h = ghash + g_slot(off, n) * 2
+    t = peek(h) + peek(h + 1) * 256
     loop {
-        when i >= ng { break }
-        aa = gnm + i * 24
-        al = g_len(i)
-        when name_eq(aa, al, off, n) { -> i }
-        i = i + 1
+        when t == 0 { break }
+        when name_eq(src + g_src(t - 1), tlen[t - 1], off, n) { -> g_rd(t - 1, 3) }
+        t = g_rd(t - 1, 5)
     }
     -> 0 - 1
 }
 
-fn add_global off n {
+fn add_global off n tok {
     when find_global(off, n) >= 0 { -> 0 }
-    when ng >= 128 { fail(18) }
-    i = 0
-    loop {
-        when i >= n { break }
-        gnm[ng * 24 + i] = peek(off + i)
-        i = i + 1
-    }
-    gnm[ng * 24 + 23] = n
+    h = ghash + g_slot(off, n) * 2
+    g_wr(tok, 3, ng)
+    g_wr(tok, 5, peek(h) + peek(h + 1) * 256)
+    poke(h, (tok + 1) & 255)
+    poke(h + 1, ((tok + 1) >> 8) & 255)
     ng = ng + 1
     -> 0
 }
@@ -664,6 +683,7 @@ fn find_local off n {
 }
 
 fn add_local off n {
+    when in_fn == 0 { -> 0 }
     when find_local(off, n) >= 0 { -> 0 }
     when in_fn {
         when find_global(off, n) >= 0 { -> 0 }
@@ -758,10 +778,23 @@ fn store_local idx {
     e32(slot_off(idx))
 }
 
+# Global references are chained through their own imm64 operand until
+# buf_bump is final: low half = index, high half = previous site + 1.
+fn emit_global_ref idx {
+    at = here()
+    e32(idx)
+    e32(gfix)
+    gfix = at + 1
+}
+
+fn rd32 at {
+    -> code[at] + code[at + 1] * 256 + code[at + 2] * 65536 + code[at + 3] * 16777216
+}
+
 fn load_global idx {
     e8(72)
     e8(184)
-    e64(14680064 + 851968 + idx * 8)
+    emit_global_ref(idx)
     e8(72)
     e8(139)
     e8(0)
@@ -770,7 +803,7 @@ fn load_global idx {
 fn store_global idx {
     e8(72)
     e8(187)
-    e64(14680064 + 851968 + idx * 8)
+    emit_global_ref(idx)
     e8(72)
     e8(137)
     e8(3)
@@ -2769,7 +2802,7 @@ fn parse_stmt {
             add_local(nm, n)
             mov_rax_imm(buf_bump)
             buf_bump = buf_bump + sz
-            when buf_bump > 851968 { fail(51) }
+            when buf_bump >= 847872 { fail(51) }
             store_name(nm, n)
             -> 0
         }
@@ -3508,13 +3541,13 @@ fn prescan_globals {
                     next()
                     when kind() == 2 {
                         n = copy_nm()
-                        add_global(nm, n)
+                        add_global(nm, n, ti)
                     }
                 }
                 otherwise {
                     n = copy_nm()
                     next()
-                    when kind() == 10 { add_global(nm, n) }
+                    when kind() == 10 { add_global(nm, n, ti - 1) }
                     ti = ti - 1
                 }
                 }
@@ -3580,7 +3613,25 @@ fn compile_all {
     e8(5)
 }
 
+# Same layout as wave0: the global table follows the static bufs, is sized
+# from the actual count and must end below the runtime heap cell (0xCF000).
+fn layout_globals {
+    glob_base = (buf_bump + 15) / 16 * 16
+    gend = glob_base + ng * 8
+    when gend >= 847872 { fail(51) }
+    loop {
+        when gfix == 0 { break }
+        at = gfix - 1
+        idx = rd32(at)
+        gfix = rd32(at + 4)
+        when idx >= ng { fail(51) }
+        patch32(at, 14680064 + glob_base + idx * 8)
+        patch32(at + 4, 0)
+    }
+}
+
 fn patch_all {
+    layout_globals()
     i = 0
     loop {
         when i >= nc { break }

@@ -51,12 +51,25 @@ DEV int inset(int h, int r, int j) {
     return (int)cl(r - (isq(4LL * r * r - (i64)(2 * d - 1) * (2 * d - 1)) + 1) / 2, 0, r);
 }
 
+DEV int inset_dt(int h, int r, int j) {
+    if (r <= 0) return 0;
+    int i;
+    if (j < r) i = j; else if (j >= h - r) i = h - 1 - j; else return 0;
+    int d = r - i, k = 0;
+    while (k < r && (r - k) * (r - k) + d * d > r * r + r) k++;
+    return k;
+}
+DEV int inset_s(int st, int h, int r, int j) { return st == 1 ? inset_dt(h, r, j) : inset(h, r, j); }
+
 /* ---------------- Vector -> Pixel ----------------
    Curve (16 i32): x0 y0 ax ay bx by x1 y1 kind(0 line 1 quad 2 cubic) steps
                    stroke(0 fill, else thickness) first_edge prim
    Edge (8 i32): x0 y0 x1 y1 dir prim
    Prim (16 i32): kind(0 path 1 rrect 2 gradient rrect) color alpha e0 ne
-                  x y w h r  bx0 by0 bx1 by1 color2 */
+                  x y w h r  bx0 by0 bx1 by1 color2 style
+                  Prim is 24 i32. 3 texture 4 shadow ring 5 reflect.
+                  path: 15 keep hairlines. texture: 16 ptr lo 17 hi 18 tw 19 th 20 mode
+                  ring: 16 grow */
 DEV void put_edge(int *e, i64 x0, i64 y0, i64 x1, i64 y1, int prim) {
     int d = 1;
     if (y0 > y1) { i64 t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; d = -1; }
@@ -93,101 +106,188 @@ extern "C" __global__ void v_flatten(const int *cv, const int *map, int n, int *
     if (c[10] > 0) seg(edges + (c[11] + (k - 1) * 4) * 8, x0, y0, x1, y1, c[10], c[12]);
     else put_edge(edges + (c[11] + k - 1) * 8, x0, y0, x1, y1, c[12]);
 }
-DEV int cross_px(const int *e, i64 sy) {
+DEV i64 cross_x(const int *e, i64 sy) {
     i64 x0 = e[0], y0 = e[1], x1 = e[2], y1 = e[3];
-    return (int)fl16(x0 + (x1 - x0) * (sy - y0) / (y1 - y0) + 7);
+    return x0 + (x1 - x0) * (sy - y0) / (y1 - y0);
 }
+DEV int cross_px(const int *e, i64 sy) { return (int)fl16(cross_x(e, sy) + 7); }
 /* Stage: edge sparse strips. Each edge marks the tiles it crosses. */
-extern "C" __global__ void v_strips(const int *edges, int n, int *strip, int tw, int th, int *count) {
+extern "C" __global__ void v_strips(const int *edges, int n, int *strip, int tw, int th, int *count, int T) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     const int *e = edges + i * 8;
     if (!e[4]) return;
-    int y = (int)mx(fl16(e[1]), 0), ye = (int)mn(fl16(e[3]) + 1, th * 16);
+    int y = (int)mx(fl16(e[1]), 0), ye = (int)mn(fl16(e[3]) + 1, th * T);
     for (; y < ye; y++) {
         i64 sy = (i64)y * 16 + 8;
         if (sy < e[1] || sy >= e[3]) continue;
         int x = cross_px(e, sy);
-        if (x < 0 || x >= tw * 16) continue;
-        if (atomicExch(strip + (y >> 4) * tw + (x >> 4), 1) == 0) atomicAdd(count, 1);
+        if (x < 0 || x >= tw * T) continue;
+        if (atomicExch(strip + (y / T) * tw + (x / T), 1) == 0) atomicAdd(count, 1);
     }
 }
-DEV int prim_full(const int *p, int x0, int y0) {
+DEV int prim_full(const int *p, int x0, int y0, int T) {
     /* Does an opaque box primitive cover the whole tile? */
-    if (p[0] == 0 || p[2] < 255) return 0;
+    if ((p[0] != 1 && p[0] != 2) || p[2] < 255) return 0;
+    if (p[10] > x0 || p[11] > y0 || p[12] < x0 + T || p[13] < y0 + T) return 0;
     int x = p[5], y = p[6], w = p[7], h = p[8], r = p[9];
-    if (x0 < x || y0 < y || x0 + 16 > x + w || y0 + 16 > y + h) return 0;
-    int k0 = inset(h, r, y0 - y), k1 = inset(h, r, y0 + 15 - y);
+    if (x0 < x || y0 < y || x0 + T > x + w || y0 + T > y + h) return 0;
+    int k0 = inset_s(p[15], h, r, y0 - y), k1 = inset_s(p[15], h, r, y0 + T - 1 - y);
     int k = k0 > k1 ? k0 : k1;
-    return x0 >= x + k && x0 + 16 <= x + w - k;
+    return x0 >= x + k && x0 + T <= x + w - k;
 }
-DEV int prim_hit(const int *p, int x0, int y0) {
-    return p[10] < x0 + 16 && p[12] > x0 && p[11] < y0 + 16 && p[13] > y0;
+DEV int prim_hit(const int *p, int x0, int y0, int T) {
+    return p[10] < x0 + T && p[12] > x0 && p[11] < y0 + T && p[13] > y0;
 }
 /* Stage: tile binning with front-to-back opaque occlusion culling.
    pass 0 counts, pass 1 writes. */
-extern "C" __global__ void v_bin(const int *pr, int np, int tw, int th, int *cnt, const int *off, int *list, int *culled, int pass) {
+extern "C" __global__ void v_bin(const int *pr, int np, int tw, int th, int *cnt, const int *off, int *list, int *culled, int pass, int T) {
     int t = blockIdx.x * blockDim.x + threadIdx.x;
     if (t >= tw * th) return;
-    int x0 = (t % tw) * 16, y0 = (t / tw) * 16, first = 0, n = 0;
-    for (int i = np - 1; i >= 0; i--) if (prim_full(pr + i * 16, x0, y0)) { first = i; break; }
+    int x0 = (t % tw) * T, y0 = (t / tw) * T, first = 0, n = 0;
+    for (int i = np - 1; i >= 0; i--) if (prim_full(pr + i * 24, x0, y0, T)) { first = i; break; }
     if (!pass) {
         int c = 0;
-        for (int i = 0; i < first; i++) if (prim_hit(pr + i * 16, x0, y0)) c++;
+        for (int i = 0; i < first; i++) if (prim_hit(pr + i * 24, x0, y0, T)) c++;
         if (c) atomicAdd(culled, c);
     }
-    for (int i = first; i < np; i++) if (prim_hit(pr + i * 16, x0, y0)) {
+    for (int i = first; i < np; i++) if (prim_hit(pr + i * 24, x0, y0, T)) {
         if (pass) list[off[t] + n] = i;
         n++;
     }
     if (!pass) cnt[t] = n;
 }
-/* Stage: fine raster, one 16x16 block per tile. Per row the winding
+/* Exact scanline coverage with hairline retention (glyph masks): walk the
+   row's crossings in order, as vr_fill does with vr_keep. */
+DEV int keep_cov(const int *E, int n, i64 sy, int x) {
+    int wind = 0; i64 st = 0, lastx = -((i64)1 << 50); int lasti = -1;
+    for (;;) {
+        int bi = -1; i64 bx = 0;
+        for (int i = 0; i < n; i++) {
+            const int *e = E + i * 8;
+            if (!e[4] || sy < e[1] || sy >= e[3]) continue;
+            i64 cx = cross_x(e, sy);
+            if (cx < lastx || (cx == lastx && i <= lasti)) continue;
+            if (bi < 0 || cx < bx) { bi = i; bx = cx; }
+        }
+        if (bi < 0) return 0;
+        lastx = bx; lasti = bi;
+        if (wind == 0) { st = bx; if (fl16(st + 7) > x) return 0; }
+        wind += E[bi * 8 + 4];
+        if (wind == 0) {
+            i64 a = fl16(st + 7), b = fl16(bx + 7);
+            if (b <= a && bx - st >= 6) b = a + 1;
+            if (x >= a && x < b) return 1;
+        }
+    }
+}
+DEV int in_round(int x, int y, int rx, int ry, int w, int h, int r) {
+    if (x < rx || y < ry || x >= rx + w || y >= ry + h) return 0;
+    int lx = x - rx, ly = y - ry, cx = -1, cy = -1;
+    if (lx < r) cx = r;
+    if (lx >= w - r) cx = w - 1 - r;
+    if (ly < r) cy = r;
+    if (ly >= h - r) cy = h - 1 - r;
+    if (cx < 0 || cy < 0) return 1;
+    int dx = lx - cx, dy = ly - cy;
+    return dx * dx + dy * dy <= r * r + r;
+}
+/* Stage: fine raster, one TxT block per tile. Per row the winding
    deltas are prefix-summed; column -1 holds the backdrop winding. */
 extern "C" __global__ void v_fine(const int *pr, const int *edges, const int *cnt, const int *off, const int *list,
                                   u32 *fb, int w, int h, int tw, int cl_, int ct, int cr, int cb, int lay) {
-    __shared__ int wd[16][17];
+    __shared__ int wd[32][33];
+    int T = blockDim.x;
     int lx = threadIdx.x, ly = threadIdx.y;
-    int x0 = blockIdx.x * 16, y0 = blockIdx.y * 16, x = x0 + lx, y = y0 + ly;
+    int x0 = blockIdx.x * T, y0 = blockIdx.y * T, x = x0 + lx, y = y0 + ly;
     int t = blockIdx.y * tw + blockIdx.x;
     int in = x >= cl_ && x < cr && y >= ct && y < cb && x < w && y < h;
     u32 c = in ? fb[y * w + x] : 0;
     for (int q = 0; q < cnt[t]; q++) {
-        const int *p = pr + list[off[t] + q] * 16;
-        int cov = 0;
+        const int *p = pr + list[off[t] + q] * 24;
+        int cov = 0, al = p[2], raw = 0;
         u32 col = (u32)p[1];
+        int inside = x >= p[10] && x < p[12] && y >= p[11] && y < p[13];
         if (p[0] != 0) {
-            int j = y - p[6];
+            if (!inside) continue;
+            int j = y - p[6], i = x - p[5];
             if (j >= 0 && j < p[8]) {
-                int k = inset(p[8], p[9], j);
-                cov = x >= p[5] + k && x < p[5] + p[7] - k;
-                if (p[0] == 2) col = over(col | 0xFF000000u, (u32)p[14], p[8] > 0 ? j * 255 / p[8] : 0);
+                if (p[0] == 5) {
+                    int k = i - (p[7] / 5 + (p[8] - j));
+                    if (j >= 2 && j < p[8] - 2 && k >= 0 && k < 6 && in_round(x, y, p[5], p[6], p[7], p[8], p[9])) { cov = 1; al = 70 - k * 10; }
+                } else {
+                    int k = inset_s(p[15], p[8], p[9], j);
+                    cov = i >= k && i < p[7] - k;
+                    if (p[0] == 2) col = over(col | 0xFF000000u, (u32)p[14], p[8] > 0 ? j * 255 / p[8] : 0);
+                    if (p[0] == 4 && cov) {
+                        int g = p[16], ih = p[8] - 2 * g, ij = j - g - p[17];
+                        if (ij >= 0 && ij < ih) { int ik = inset(ih, p[9] - g, ij); if (i >= g + ik && i < p[7] - g - ik) cov = 0; }
+                    }
+                    if (p[0] == 3 && cov) {
+                        const u32 *tx = (const u32 *)(((unsigned long long)(u32)p[17] << 32) | (u32)p[16]);
+                        i64 tw_ = p[18], th_ = p[19], cw = tw_, ch = th_;
+                        if (tw_ * p[8] > th_ * p[7]) cw = th_ * p[7] / p[8]; else ch = tw_ * p[8] / p[7];
+                        cw = mx(cw, 1); ch = mx(ch, 1);
+                        i64 ox = (tw_ - cw) / 2, oy = (th_ - ch) / 2, sy = oy + j * ch / p[8];
+                        int m = p[20];
+                        i64 sx = (m & 2) ? ox + (((i64)i * (cw * 65536 / p[7])) >> 16) : ox + i * cw / p[7];
+                        col = tx[sy * tw_ + sx];
+                        if (m & 4) { al = (int)(col >> 24) * al / 255; if (al <= 0) cov = 0; }
+                        else if (m & 2) { if (col < 0xFF000000u) cov = 0; }
+                        else if (al >= 255) raw = 1;
+                    }
+                }
             }
+        } else if (p[15]) {
+            if (inside) cov = keep_cov(edges + p[3] * 8, p[4], (i64)y * 16 + 8, x);
         } else {
             wd[ly][lx + 1] = 0;
             if (lx == 0) wd[ly][0] = 0;
             __syncthreads();
             i64 sy = (i64)y * 16 + 8;
-            for (int i = lx; i < p[4]; i += 16) {
+            for (int i = lx; i < p[4]; i += T) {
                 const int *e = edges + (p[3] + i) * 8;
                 if (!e[4] || sy < e[1] || sy >= e[3]) continue;
                 int px = cross_px(e, sy) - x0;
-                if (px < 16) atomicAdd(&wd[ly][px < 0 ? 0 : px + 1], e[4]);
+                if (px < T) atomicAdd(&wd[ly][px < 0 ? 0 : px + 1], e[4]);
             }
             __syncthreads();
             /* Hillis-Steele inclusive scan across the row. */
-            for (int s = 1; s < 16; s <<= 1) {
+            for (int s = 1; s < T; s <<= 1) {
                 int v = lx >= s ? wd[ly][lx + 1 - s] : 0;
                 __syncthreads();
                 wd[ly][lx + 1] += v;
                 __syncthreads();
             }
-            cov = (wd[ly][0] + wd[ly][lx + 1]) != 0;
+            cov = inside && (wd[ly][0] + wd[ly][lx + 1]) != 0;
             __syncthreads();
         }
-        if (cov) c = lay ? layer(c, col, p[2]) : over(c, col, p[2]);
+        if (cov) c = raw ? (col | 0xFF000000u) : (lay ? layer(c, col, al) : over(c, col, al));
     }
     if (in) fb[y * w + x] = c;
+}
+/* Frosted backdrop, matching vq_frost. */
+DEV u32 avg2(u32 a, u32 b) { return 0xFF000000u | (((a & 0xFEFEFE) + (b & 0xFEFEFE)) >> 1); }
+extern "C" __global__ void f_down(const u32 *fb, int w, int h, u32 *G, int x0, int y0, int gw, int gh) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= gw * gh) return;
+    int x = x0 + (i % gw) * 8, y = y0 + (i / gw) * 8;
+    G[i] = avg2(fb[y * w + x], fb[cl(y + 4, 0, h - 1) * w + cl(x + 4, 0, w - 1)]);
+}
+extern "C" __global__ void f_pass(const u32 *s, u32 *d, int gw, int gh, int vert) {
+    int k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (k >= gw * gh) return;
+    int i = k % gw, j = k / gw, a = k, b = k;
+    if (!vert) { if (i > 0) a = k - 1; if (i < gw - 1) b = k + 1; }
+    else { if (j > 0) a = k - gw; if (j < gh - 1) b = k + gw; }
+    d[k] = avg2(s[k], avg2(s[a], s[b]));
+}
+extern "C" __global__ void f_up(const u32 *G, u32 *fb, int w, int x, int y, int rw, int rh, int r, int x0, int y0, int x1, int y1, int gw) {
+    int px = x0 + blockIdx.x * 16 + threadIdx.x, py = y0 + blockIdx.y * 16 + threadIdx.y;
+    if (px >= x1 || py >= y1) return;
+    int k = inset(rh, r, py - y);
+    if (px < x + k || px >= x + rw - k) return;
+    fb[py * w + px] = G[((py - y0) / 8) * gw + (px - x0) / 8];
 }
 
 /* ---------------- Unified post-AA ---------------- */
@@ -201,8 +301,8 @@ DEV u32 chn(u32 a, u32 b, int w, int sh) {
     int i = (lin((a >> sh) & 255) * (256 - w) + lin((b >> sh) & 255) * w) / 256;
     return (u32)cl(isq((i64)i * 65025 / 4095), 0, 255);
 }
-extern "C" __global__ void aa_tile(const u32 *s, u32 *o, int w, int h, int x0, int y0, int x1, int y1, int k, int lay) {
-    int x = x0 + blockIdx.x * 16 + threadIdx.x, y = y0 + blockIdx.y * 16 + threadIdx.y;
+extern "C" __global__ void aa_tile(const u32 *s, u32 *o, int w, int h, int x0, int y0, int x1, int y1, int k, int lay, int tier) {
+    int x = x0 + blockIdx.x * blockDim.x + threadIdx.x, y = y0 + blockIdx.y * blockDim.y + threadIdx.y;
     if (x >= x1 || y >= y1 || x < 1 || y < 1 || x >= w - 1 || y >= h - 1) return;
     int p = y * w + x;
     u32 c = s[p], l = s[p - 1], r = s[p + 1], u = s[p - w], d = s[p + w];
@@ -215,7 +315,8 @@ extern "C" __global__ void aa_tile(const u32 *s, u32 *o, int w, int h, int x0, i
     if (u != c && d == c && far_(c, u)) vy = -w;
     if (!vy) return;
     if (lay && ((c >> 24) != 255 || (hc >> 24) != 255)) return;
-    if (s[p + vy - hx] == c || s[p - vy + hx] == c)
+    int d0 = s[p + vy - hx] == c, d1 = s[p - vy + hx] == c;
+    if (tier == 1 ? (d0 && d1) : (d0 || d1))
         o[p] = 0xFF000000u | (chn(c, hc, k, 16) << 16) | (chn(c, hc, k, 8) << 8) | chn(c, hc, k, 0);
 }
 
@@ -343,6 +444,7 @@ extern "C" __global__ void w_vert(const int *H, const int *Ds, const int *L, con
         norm3(N[0], N[1], N[2], M);
         shade(H, D, L, P, M, o + 3);
     }
+    if (D[27] >= 0) { o[10] = (int)((i64)v[6] * rz / 4096); o[11] = (int)((i64)v[7] * rz / 4096); }
     if (H[18]) {
         i64 lsc = D[19] ? H[14] / 2 : H[14];
         xf(H + 40, P[0], P[1], P[2], 4096, Q);
@@ -352,13 +454,21 @@ extern "C" __global__ void w_vert(const int *H, const int *Ds, const int *L, con
     }
 }
 /* Tri (40 i64): ax ay bx by cx cy x0 y0 x1 y1 draw live, then 7 x (gx, gy, base) */
-extern "C" __global__ void w_setup(const int *Ds, const int *T, const int *I, int n, int w, int h, int pass, i64 *R, int *stat) {
+extern "C" __global__ void w_setup(const int *Ds, const int *T, const int *I, int n, int w, int h, int pass, i64 *R, int *stat, int wire) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     i64 *r = R + i * 40;
     const int *a = T + I[i * 4] * 12, *b = T + I[i * 4 + 1] * 12, *c = T + I[i * 4 + 2] * 12;
     r[11] = 0;
     if (a[9] + b[9] + c[9] != 3) return;
+    if (wire) {
+        r[0] = a[0]; r[1] = a[1]; r[2] = b[0]; r[3] = b[1]; r[4] = c[0]; r[5] = c[1];
+        r[6] = mn(a[0], mn(b[0], c[0])); r[7] = mn(a[1], mn(b[1], c[1]));
+        r[8] = mx(a[0], mx(b[0], c[0])); r[9] = mx(a[1], mx(b[1], c[1]));
+        r[10] = I[i * 4 + 3]; r[11] = 1;
+        atomicAdd(stat, 1);
+        return;
+    }
     i64 area = (i64)(b[0] - a[0]) * (c[1] - a[1]) - (i64)(b[1] - a[1]) * (c[0] - a[0]);
     if (!area) return;
     if (area < 0) {
@@ -372,21 +482,23 @@ extern "C" __global__ void w_setup(const int *Ds, const int *T, const int *I, in
     r[0] = ax; r[1] = ay; r[2] = bx; r[3] = by; r[4] = cx; r[5] = cy;
     r[6] = x0; r[7] = y0; r[8] = x1; r[9] = y1; r[10] = I[i * 4 + 3]; r[11] = 1;
     atomicAdd(stat, 1);
-    for (int k = 0; k < (pass ? 1 : 7); k++) {
-        i64 va = a[2 + k], dvb = b[2 + k] - va, dc = c[2 + k] - va;
+    int nk = pass ? 1 : (Ds[I[i * 4 + 3] * 32 + 27] >= 0 ? 9 : 7);
+    for (int k = 0; k < nk; k++) {
+        int s = k < 7 ? 2 + k : 3 + k;
+        i64 va = a[s], dvb = b[s] - va, dc = c[s] - va;
         i64 gx = (dvb * (cy - ay) - dc * (by - ay)) * 256 / area;
         i64 gy = (dc * (bx - ax) - dvb * (cx - ax)) * 256 / area;
         r[12 + k * 3] = gx; r[13 + k * 3] = gy;
         r[14 + k * 3] = va * 256 + gx * (x0 - ax) + gy * (y0 - ay);
     }
 }
-extern "C" __global__ void w_bin(const i64 *R, int n, int tw, int th, int *cnt, const int *off, int *list, int pass) {
+extern "C" __global__ void w_bin(const i64 *R, int n, int tw, int th, int *cnt, const int *off, int *list, int pass, int T) {
     int t = blockIdx.x * blockDim.x + threadIdx.x;
     if (t >= tw * th) return;
-    int x0 = (t % tw) * 16, y0 = (t / tw) * 16, m = 0;
+    int x0 = (t % tw) * T, y0 = (t / tw) * T, m = 0;
     for (int i = 0; i < n; i++) {
         const i64 *r = R + i * 40;
-        if (r[11] && r[6] < x0 + 16 && r[8] >= x0 && r[7] < y0 + 16 && r[9] >= y0) {
+        if (r[11] && r[6] < x0 + T && r[8] >= x0 && r[7] < y0 + T && r[9] >= y0) {
             if (pass) list[off[t] + m] = i;
             m++;
         }
@@ -407,9 +519,16 @@ DEV int shadow(const int *H, const int *S, i64 lx, i64 ly, i64 ld) {
     if (ld + 220 >= o[n]) s += 256;
     return s / 4;
 }
+/* Does the DDA of w3_edge touch pixel (x, y)? */
+DEV int on_edge(i64 ax, i64 ay, i64 bx, i64 by, int x, int y) {
+    i64 dx = bx - ax, dy = by - ay, n = mx(mx(ab(dx), ab(dy)), 1);
+    i64 i = ab(dx) >= ab(dy) ? (dx >= 0 ? x - ax : ax - x) : (dy >= 0 ? y - ay : ay - y);
+    if (i < 0 || i > n) return 0;
+    return ax + dx * i / n == x && ay + dy * i / n == y;
+}
 extern "C" __global__ void w_raster(const int *H, const int *Ds, const i64 *R, const int *cnt, const int *off, const int *list,
-                                    int w, int h, int pass, int *Z, u32 *C, const int *S) {
-    int x = blockIdx.x * 16 + threadIdx.x, y = blockIdx.y * 16 + threadIdx.y;
+                                    int w, int h, int pass, int *Z, u32 *C, const int *S, const int *V) {
+    int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
     if (x >= w || y >= h) return;
     int t = blockIdx.y * gridDim.x + blockIdx.x;
     i64 z = 0;
@@ -419,6 +538,10 @@ extern "C" __global__ void w_raster(const int *H, const int *Ds, const i64 *R, c
         const i64 *r = R + list[off[t] + q] * 40;
         if (x < r[6] || x > r[8] || y < r[7] || y > r[9]) continue;
         i64 ax = r[0], ay = r[1], bx = r[2], by = r[3], cx = r[4], cy = r[5];
+        if (!pass && H[4]) {
+            if (on_edge(ax, ay, bx, by, x, y) || on_edge(bx, by, cx, cy, x, y) || on_edge(cx, cy, ax, ay, x, y)) col = (u32)Ds[r[10] * 32 + 13];
+            continue;
+        }
         if ((by - cy) * (x - bx) + (cx - bx) * (y - by) < 0) continue;
         if ((cy - ay) * (x - cx) + (ax - cx) * (y - cy) < 0) continue;
         if ((ay - by) * (x - ax) + (bx - ax) * (y - ay) < 0) continue;
@@ -426,7 +549,15 @@ extern "C" __global__ void w_raster(const int *H, const int *Ds, const i64 *R, c
         if (zz <= z) continue;
         z = zz;
         if (pass) continue;
-        col = 0xFF000000u | (c8(at(r, 1, x, y)) << 16) | (c8(at(r, 2, x, y)) << 8) | c8(at(r, 3, x, y));
+        int r8 = c8(at(r, 1, x, y)), g8 = c8(at(r, 2, x, y)), b8 = c8(at(r, 3, x, y));
+        int tb = Ds[r[10] * 32 + 27];
+        if (tb >= 0) {
+            i64 u = at(r, 7, x, y) * 16 / zz, v = at(r, 8, x, y) * 16 / zz;
+            int tw_ = V[tb], th_ = V[tb + 1];
+            u32 tc = (u32)V[tb + 2 + cl(v * th_ / 4096, 0, th_ - 1) * tw_ + cl(u * tw_ / 4096, 0, tw_ - 1)];
+            r8 = (int)mn(((tc >> 16) & 255) * r8 / 160, 255); g8 = (int)mn(((tc >> 8) & 255) * g8 / 160, 255); b8 = (int)mn((tc & 255) * b8 / 160, 255);
+        }
+        col = 0xFF000000u | (r8 << 16) | (g8 << 8) | b8;
         if (H[18]) {
             const int *s = S + (Ds[r[10] * 32 + 19] ? H[13] * H[13] : 0);
             col = scalec(col, 140 + shadow(H, s, at(r, 4, x, y) * 16 / zz / 16, at(r, 5, x, y) * 16 / zz / 16, at(r, 6, x, y) * 16 / zz) * 116 / 256);

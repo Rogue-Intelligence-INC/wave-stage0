@@ -282,6 +282,8 @@ static int serve_stream(SOCKET c, Stream *st, GpuStreamHdr *h) {
     r.flags = GPU_SF_REPLY | (rc ? GPU_SF_ERR : 0);
     r.aux = 0;
     size_t win = (h->flags & GPU_SF_PACED) && h->aux > sizeof(r) ? h->aux - sizeof(r) : (size_t)262144;
+    if ((h->flags & GPU_SF_WINDOW) && h->aux >= 1024) win = h->aux;
+    uint32_t credit = 0;
     size_t off = 0;
     GfBuf msg = {0};
     int err = 0;
@@ -301,8 +303,10 @@ static int serve_stream(SOCKET c, Stream *st, GpuStreamHdr *h) {
         if (off == st->out.n) break;
         r.chunk_idx++;
         if (h->flags & GPU_SF_PACED) {
+            if (credit) { credit--; continue; }
             GpuStreamHdr cr;
             if (read_full(c, &cr, sizeof(cr)) || !(cr.flags & GPU_SF_CREDIT)) { err = -1; break; }
+            if (cr.aux > 1) credit = cr.aux - 1;
         }
     }
     free(msg.p);

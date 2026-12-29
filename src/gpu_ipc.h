@@ -29,6 +29,9 @@
 #define GPU_SF_CREDIT 32u
 #define GPU_SF_RESET  64u
 #define GPU_SF_AGAIN  128u
+/* GPU_SF_WINDOW: reply chunks are 'aux' bytes; no credit is awaited.
+   With GPU_SF_PACED a credit envelope's aux > 1 releases that many windows. */
+#define GPU_SF_WINDOW 256u
 
 typedef struct {
     char magic[8];
