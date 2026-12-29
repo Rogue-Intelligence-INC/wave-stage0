@@ -48,6 +48,12 @@
 #define GPU_OP_PIXFILL 9
 #define GPU_OP_FUSED_GRAPH 10
 #define GPU_OP_VEIN_SUBGRAPH 11
+/* Frame operators, carried by the chunked stream envelope (gpu_ipc.h). */
+#define GPU_OP_SCENE_CACHE_PUT 12
+#define GPU_OP_VEC_TILE_RASTER 13
+#define GPU_OP_WAVE3D_TILE_RASTER 14
+#define GPU_OP_UNIFIED_POST_AA 15
+#define GPU_OP_DIRTY_TILE_FETCH 16
 /* Stage 11A graph transport (fits the 512 B guest TCP mailbox):
    request  WAVEGPUJ(40) + packed inputs: per element t0 (5 bits) | t1 (5 bits) | t2 (4 bits), LSB first
    rules = chain_len (1..8), local = left tensor of step 0 (0..2), start byte s = op | rhs<<4

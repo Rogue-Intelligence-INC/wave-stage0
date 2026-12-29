@@ -7,8 +7,39 @@
 
 #define GPU_IPC_MAGIC "WAVEGPUI"
 #define GPU_IPC_PATH "out/gpu_ipc.bin"
+/* Stride of the legacy file mailbox only. The stream transport has no
+   element or byte ceiling: buffers grow with total_bytes. */
 #define GPU_IPC_MAX_N 65536u
 #define GPU_IPC_PORT 5577
+
+/* Uncapped chunked frame stream, identical over TCP and Virtio-Serial.
+   A message is one or more envelopes with consecutive chunk_idx; the last
+   carries GPU_SF_LAST. Ops 1..11 inside a stream carry a legacy GpuJobHdr
+   followed by its payload and answer with a legacy reply.
+   GPU_SF_QUIET: execute without replying (a failure taints the next reply).
+   GPU_SF_PACED: the reply is released in windows of 'aux' bytes; each
+   further window waits for one GPU_SF_CREDIT envelope.
+   GPU_SF_AGAIN: resend the previous reply (the receiver grew its buffer). */
+#define GPU_STREAM_MAGIC "WAVEGPUS"
+#define GPU_SF_LAST   1u
+#define GPU_SF_REPLY  2u
+#define GPU_SF_ERR    4u
+#define GPU_SF_QUIET  8u
+#define GPU_SF_PACED  16u
+#define GPU_SF_CREDIT 32u
+#define GPU_SF_RESET  64u
+#define GPU_SF_AGAIN  128u
+
+typedef struct {
+    char magic[8];
+    uint32_t frame_id;
+    uint32_t op;
+    uint64_t total_bytes;
+    uint32_t chunk_idx;
+    uint32_t chunk_bytes;
+    uint32_t flags;
+    uint32_t aux;
+} GpuStreamHdr;
 
 typedef struct {
     char magic[8];

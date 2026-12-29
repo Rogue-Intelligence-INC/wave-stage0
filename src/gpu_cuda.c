@@ -283,7 +283,6 @@ static int launch(CUfunction fn, uint32_t n, uint32_t local, void **args) {
 int wave_cuda_run(const GpuJobHdr *h, const int64_t *a, const int64_t *b, int64_t *c, GpuRspHdr *rsp) {
     uint32_t n = h->n;
     uint32_t local = h->local ? h->local : 256;
-    if (n > 65536u) return -1;
     if (wave_cuda_init() != 0) return -1;
     if (ensure_cap(n ? n : 1) != 0) return -1;
     memset(rsp, 0, sizeof(*rsp));
@@ -414,7 +413,7 @@ int wave_cuda_run_graph(const GpuJobHdr *h, const int64_t *t0, const int64_t *t1
     int64_t sums[2] = {0, 0};
     memset(rsp, 0, sizeof(*rsp));
     memcpy(rsp->magic, GPU_RSP_MAGIC, 8);
-    if (n < 1 || n > 4096 || clen < 1 || clen > 8 || left0 > 2) return -1;
+    if (n < 1 || clen < 1 || clen > 8 || left0 > 2) return -1;
     for (s = 0; s < 8; s++) chain[s] = (unsigned char)((desc / ((uint64_t)1 << (8 * s))) % 256);
     for (s = 0; s < clen; s++) {
         int op = chain[s] % 16, rhs = (chain[s] / 16) % 16;
