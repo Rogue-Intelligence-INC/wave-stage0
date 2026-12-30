@@ -45,8 +45,8 @@ static int (*pSet)(DP, unsigned char, size_t);
 static int (*pGo)(void *, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, void *, void **, void **);
 static int (*pSync)(void);
 
-enum { K_FLAT, K_STRIP, K_VBIN, K_FINE, K_AA, K_DIRTY, K_VERT, K_SETUP, K_WBIN, K_RAST, K_SSAO, K_BRIGHT, K_BLOOM, K_PARTS, K_FDOWN, K_FPASS, K_FUP, K_N };
-static const char *kn[K_N] = {"v_flatten", "v_strips", "v_bin", "v_fine", "aa_tile", "dirty_tile", "w_vert", "w_setup", "w_bin", "w_raster", "w_ssao", "w_bright", "w_bloom", "w_parts", "f_down", "f_pass", "f_up"};
+enum { K_FLAT, K_STRIP, K_VBIN, K_FINE, K_AA, K_DIRTY, K_VERT, K_SETUP, K_WBIN, K_RAST, K_SSAO, K_BRIGHT, K_BLOOM, K_PARTS, K_FDOWN, K_FPASS, K_FUP, K_SCAN, K_COMPACT, K_N };
+static const char *kn[K_N] = {"v_flatten", "v_strips", "v_bin", "v_fine", "aa_tile", "dirty_tile", "w_vert", "w_setup", "w_bin", "w_raster", "w_ssao", "w_bright", "w_bloom", "w_parts", "f_down", "f_pass", "f_up", "scan_excl", "compact_dirty"};
 static char g_name[96];
 static void *kf[K_N];
 static int g_init, g_err;
@@ -96,7 +96,7 @@ static void go2(int k, int w, int h, void **a) { if (w > 0 && h > 0 && !g_err) C
 static void got(int k, int w, int h, int T, void **a) { if (w > 0 && h > 0 && !g_err) CK(pGo(kf[k], (w + T - 1) / T, (h + T - 1) / T, 1, T, T, 1, 0, 0, a, 0)); }
 /* Fate-supplied tile edge; 0 keeps the default. */
 static int tile_of(int v) { return v == 8 || v == 16 || v == 32 ? v : 16; }
-static DB s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11;
+static DB s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12;
 
 /* ---- object cache ---- */
 typedef struct { u32 id, kind; unsigned char *p; size_t n, vat; int bb[4]; } Obj;
@@ -170,7 +170,9 @@ static void encode(GfBuf *o, const u32 *px, const unsigned char *keep, int w, in
                     if (!flat && j >= w && j + 2 < n && !SK(j + 1) && !SK(j + 2) && px[j] == px[j - w] && px[j + 1] == px[j + 1 - w] && px[j + 2] == px[j + 2 - w]) break;
                 }
                 int fits = 0; unsigned short d = 0;
-                if (j > 0 && (px[j] >> 24) == 255 && (px[j - 1] >> 24) == 255) {
+                /* The guest delta decoder tracks the previous emitted pixel
+                   only; never encode a delta against a skipped predecessor. */
+                if (j > 0 && !SK(j - 1) && (px[j] >> 24) == 255 && (px[j - 1] >> 24) == 255) {
                     int dr = (int)((px[j] >> 16) & 255) - (int)((px[j - 1] >> 16) & 255);
                     int dg = (int)((px[j] >> 8) & 255) - (int)((px[j - 1] >> 8) & 255);
                     int dbb = (int)(px[j] & 255) - (int)(px[j - 1] & 255);
@@ -194,10 +196,26 @@ static int decode(const u32 *c, size_t nw, u32 *px, int w, int h) {
     while (k < nw && i < n) {
         u32 t = c[k] >> 28; int m = c[k] & 0x0FFFFFFF; k++;
         if (m > n - i) return -1;
-        if (t == 1) { if (k >= nw) return -1; for (int q = 0; q < m; q++) px[i + q] = c[k]; k++; }
+        if (t == 0) { /* skip: retain the receiver's existing pixels */ }
+        else if (t == 1) { if (k >= nw) return -1; for (int q = 0; q < m; q++) px[i + q] = c[k]; k++; }
         else if (t == 2) { if (k + m > nw) return -1; memcpy(px + i, c + k, (size_t)m * 4); k += m; }
         else if (t == 3) { if (i < w) return -1; for (int q = 0; q < m; q++) px[i + q] = px[i + q - w]; }
-        else if (t != 0) return -1;
+        else if (t == 4) {
+            size_t words = ((size_t)m + 1) / 2;
+            if (m > 0 && (i == 0 || k + words > nw)) return -1;
+            u32 prev = i > 0 ? px[i - 1] : 0;
+            const unsigned char *p = (const unsigned char *)(c + k);
+            for (int q = 0; q < m; q++) {
+                unsigned short d = (unsigned short)(p[q * 2] | (p[q * 2 + 1] << 8));
+                int dr = (int)(d >> 11) - 16;
+                int dg = (int)((d >> 5) & 63) - 32;
+                int db = (int)(d & 31) - 16;
+                prev += (u32)(dr * 65536 + dg * 256 + db);
+                px[i + q] = prev;
+            }
+            k += words;
+        }
+        else return -1;
         i += m;
     }
     return 0;
@@ -216,15 +234,22 @@ static i64 vsin(i64 t) {
 }
 static i64 vcos(i64 t) { return vsin(t + 2500); }
 
-/* Exclusive scan of per-tile counts. */
+/* Wave 3: Device-side parallel exclusive scan of per-tile counts (zero host scan stall). */
+static int scan_dev(int nt, DP cnt_d, DP off_d, int *out_total) {
+    DP tot_d = db(&s12, 16);
+    void *a[] = {&cnt_d, &off_d, &tot_d, &nt};
+    if (!g_err) CK(pGo(kf[K_SCAN], 1, 1, 1, 256, 1, 1, 0, 0, a, 0));
+    int s = 0;
+    CK(pDown(&s, tot_d, 4));
+    if (out_total) *out_total = s;
+    return g_err ? -1 : 0;
+}
+
 static int scan(int nt, DB *cnt, DB *off, DB *list) {
-    int *c = malloc((size_t)nt * 4 + 4);
-    CK(pDown(c, cnt->d, (size_t)nt * 4));
-    i64 s = 0;
-    for (int i = 0; i < nt; i++) { int v = c[i]; c[i] = (int)s; s += v; }
-    up(off, c, (size_t)nt * 4);
-    free(c);
-    if (s > 0x3FFFFFFF) return -1;
+    DP off_d = db(off, (size_t)nt * 4 + 4);
+    int s = 0;
+    if (scan_dev(nt, cnt->d, off_d, &s) != 0) return -1;
+    if (s < 0 || s > 0x3FFFFFFF) return -1;
     db(list, (size_t)s * 4);
     return g_err ? -1 : 0;
 }
@@ -667,36 +692,91 @@ static int op_aa(const int *in, size_t nw, GfBuf *o) {
     return 0;
 }
 
+static size_t g_fetch_bytes_saved = 0;
+static size_t g_fetch_sparse_calls = 0;
+
 static int op_fetch(const int *in, size_t nw, GfBuf *o) {
     if (nw < 2) return -1;
     Surf *s = sfind(in[0]);
     if (!s || !s->host) return -1;
     int w = s->w, h = s->h, tw = (w + 15) / 16, th = (h + 15) / 16, nt = tw * th, dirty = nt;
     size_t bytes = (size_t)w * h * 4;
-    int *flag = malloc(nt * 4);
+    int full = (in[1] & 1) != 0;
+    int lay_mask = (in[1] & 2) != 0;
+
+    /* Wave 3: GPU dirty-tile detection + device-side scan + sparse stream compaction */
+    if (s->valid && !full) {
+        DP F = db(&s0, (size_t)nt * 4);
+        DP O = db(&s1, (size_t)nt * 4);
+        void *a[] = {&s->fb.d, &s->prev.d, &w, &h, &F};
+        go2(K_DIRTY, w, h, a);
+        if (scan_dev(nt, F, O, &dirty) != 0) return -1;
+
+        if (dirty == 0) {
+            /* Zero dirty tiles: 0 bytes PCIe readback, 0 CPU pixel scan */
+            g_fetch_bytes_saved += bytes;
+            g_fetch_sparse_calls++;
+            head(o, 0, s, 0);
+            if (in[1] & 4) s->us = 0;
+            return g_err ? -1 : 0;
+        }
+
+        if (dirty * 2 < nt) {
+            /* Sparse incremental path: compact dirty tiles on GPU & pDown only dirty bytes */
+            size_t pack_bytes = (size_t)dirty * 256 * 4;
+            size_t id_bytes = (size_t)dirty * 4;
+            DP Tbuf = db(&s2, pack_bytes);
+            DP Ibuf = db(&s3, id_bytes);
+            void *ca[] = {&s->fb.d, &s->prev.d, &F, &O, &w, &h, &tw, &Tbuf, &Ibuf};
+            go2(K_COMPACT, w, h, ca);
+            u32 *tiles = malloc(pack_bytes);
+            int *tids = malloc(id_bytes);
+            unsigned char *keep = calloc((size_t)w * h, 1);
+            CK(pDown(tiles, Tbuf, pack_bytes));
+            CK(pDown(tids, Ibuf, id_bytes));
+            if (!g_err) {
+                g_fetch_bytes_saved += (bytes > pack_bytes + id_bytes) ? (bytes - pack_bytes - id_bytes) : 0;
+                g_fetch_sparse_calls++;
+                for (int k = 0; k < dirty; k++) {
+                    int t = tids[k];
+                    int tx = (t % tw) * 16, ty = (t / tw) * 16;
+                    const u32 *src_t = tiles + (size_t)k * 256;
+                    for (int dy = 0; dy < 16 && ty + dy < h; dy++) {
+                        size_t row = (size_t)(ty + dy) * (size_t)w + (size_t)tx;
+                        const u32 *sr = src_t + dy * 16;
+                        for (int dx = 0; dx < 16 && tx + dx < w; dx++) {
+                            u32 px = sr[dx];
+                            s->host[row + dx] = px;
+                            if (px != s->base[row + dx]) {
+                                s->base[row + dx] = px;
+                                if (!(lay_mask && !(px >> 24))) keep[row + dx] = 1;
+                            }
+                        }
+                    }
+                }
+                head(o, 0, s, dirty);
+                if (in[1] & 4) s->us = 0;
+                encode(o, s->host, keep, w, h, lay_mask);
+            }
+            free(tiles); free(tids); free(keep);
+            return g_err ? -1 : 0;
+        }
+    }
+
+    /* Dense/full path (>= 50% dirty or explicit full fetch): contiguous readback */
     unsigned char *keep = malloc((size_t)w * h);
-    if (s->valid && !(in[1] & 1)) {
-        DP F = db(&s0, nt * 4);
-        void *a[] = {&s->fb.d, &s->prev.d, &w, &h, &F}; go2(K_DIRTY, w, h, a);
-        CK(pDown(flag, F, nt * 4));
-        dirty = 0;
-        for (int i = 0; i < nt; i++) dirty += flag[i] != 0;
-    } else for (int i = 0; i < nt; i++) flag[i] = 1;
     CK(pDown(s->host, s->fb.d, bytes));
     CK(pDD(s->prev.d, s->fb.d, bytes));
     s->valid = 1;
-    /* Inside a changed tile, pixels equal to the reference stay untouched. */
-    int full = (in[1] & 1) != 0;
     for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
         size_t i = (size_t)y * w + x;
-        keep[i] = flag[(y >> 4) * tw + (x >> 4)] && (full || s->host[i] != s->base[i]) && !((in[1] & 2) && !(s->host[i] >> 24));
+        keep[i] = (full || s->host[i] != s->base[i]) && !(lay_mask && !(s->host[i] >> 24));
     }
     memcpy(s->base, s->host, bytes);
     head(o, 0, s, dirty);
     if (in[1] & 4) s->us = 0;
-    /* A composited layer cannot refer back to destination pixels above. */
-    encode(o, s->host, keep, w, h, (in[1] & 2) != 0);
-    free(flag); free(keep);
+    encode(o, s->host, keep, w, h, lay_mask);
+    free(keep);
     return g_err ? -1 : 0;
 }
 

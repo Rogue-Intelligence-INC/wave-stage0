@@ -608,3 +608,51 @@ extern "C" __global__ void w_parts(const int *H, const int *Pp, const int *Z, u3
         if (ab(x - sx) <= r && ab(y - sy) <= r && (i64)H[7] * 4194304 / Q[2] > Z[y * w + x]) C[y * w + x] = p[3];
     }
 }
+
+/* ---------------- Wave 3: Device-side Parallel Prefix Scan ---------------- */
+extern "C" __global__ void scan_excl(const int *cnt, int *off, int *total_out, int nt) {
+    __shared__ int blk[256];
+    int tid = threadIdx.x;
+    int chunk = (nt + 255) / 256;
+    if (chunk < 1) chunk = 1;
+    int a = tid * chunk;
+    int b = a + chunk;
+    if (b > nt) b = nt;
+    int sum = 0;
+    for (int i = a; i < b; i++) sum += cnt[i];
+    blk[tid] = sum;
+    __syncthreads();
+    /* Parallel Hillis-Steele inclusive scan across 256 threads */
+    for (int d = 1; d < 256; d <<= 1) {
+        int v = (tid >= d) ? blk[tid - d] : 0;
+        __syncthreads();
+        blk[tid] += v;
+        __syncthreads();
+    }
+    int base = (tid > 0) ? blk[tid - 1] : 0;
+    if (tid == 255) *total_out = blk[255];
+    int cur = base;
+    for (int i = a; i < b; i++) {
+        off[i] = cur;
+        cur += cnt[i];
+    }
+}
+
+/* ---------------- Wave 3: GPU Dirty-Tile Stream Compaction ---------------- */
+extern "C" __global__ void compact_dirty(const u32 *fb, u32 *prev, const int *flag, const int *off,
+                                         int w, int h, int tw, u32 *out_tiles, int *out_ids) {
+    int tx = blockIdx.x, ty = blockIdx.y;
+    int t = ty * tw + tx;
+    if (!flag[t]) return;
+    int slot = off[t];
+    if (threadIdx.x == 0 && threadIdx.y == 0) out_ids[slot] = t;
+    int x = tx * 16 + threadIdx.x;
+    int y = ty * 16 + threadIdx.y;
+    u32 px = 0;
+    if (x < w && y < h) {
+        size_t idx = (size_t)y * (size_t)w + (size_t)x;
+        px = fb[idx];
+        prev[idx] = px;
+    }
+    out_tiles[(size_t)slot * 256 + threadIdx.y * 16 + threadIdx.x] = px;
+}
