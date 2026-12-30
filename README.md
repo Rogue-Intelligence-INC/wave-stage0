@@ -1,6 +1,6 @@
 # Wave
 
-当前 A 测发布版本：**v0.1.0-alpha.1**（标准 SemVer，Alpha 测试版）。
+当前 A 测发布版本：**v0.1.0-alpha.2**（标准 SemVer，Alpha 测试版）。
 
 Wave 是把组合规则转译为机器行为的语言。程序写意图与规则组合，编译器经 `lex/parse -> rewrite (9 个基础算子 + 框) -> derive (统一场选路 + x86-64 代码生成) -> emit` 直接产出二进制 **Wave 文件（v4）**（以及独立可运行的 `--elf`）。
 
@@ -19,6 +19,31 @@ Wave v0.1.0-alpha.1 在 Stage 0 编译器上增加以下语言能力，分四个
 - **作用域 `fate { ... }`**：块首可写 `prefer(speed|quality|size|balanced)`、`limit(...)`、`observe(...)`、`field(i, e, r)`，降为 `OP_FRAME` 的 `FR_FATE` 帧；体内含设备、系统、IO 或串口效应时标记为 effect-pinned，表示 Fate 不得重排或丢弃这些效应。`fate on` / `fate off` 不变。
 - **一等 `opgroup`**：`opgroup Name(params) { variant ... }` 生成 `Name.count`、`Name_select(idx, params...)` 和 `Name(params...)`；每个变体必须是已定义函数。
 - **编译期符号防呆**：重复定义的块式 `fn`，以及函数与顶层全局变量、`buf`、`const`、`struct`、`opgroup` 等同名，都以 `file:line` 硬报错。多子句条件规则仍按顺序追加。
+
+## Wave v0.1.0-alpha.2
+
+Wave v0.1.0-alpha.2 包含两个本地提交：`e51023d`（无上限分块流式 GPU 传输与 CUDA 帧算子 12–16）和 `64b0789`（`wave0` 与 `wavec.wave` 的全局表去硬编码，以及 CUDA 纹理、字形、线框、UV 与显存合成算子）。
+
+### 全局变量表去硬编码（`64b0789`）
+
+- 此前 Stage 0 编译器把全局变量表固定在线性内存偏移 `0xD0000`–`0xD8000`（每项 16 字节，最多 2048 项），紧随其后的是 `WAVE_FATE_OFF` 运行时槽位；超出 2048 项时不会报编译错，而是静默覆盖运行时槽位。
+- 现在 `src/derive.c`（动态后端）与 `src/derive_s.c`（静态后端）通过 `layout_globals` 把全局表紧接在模块静态数据（`buf` 与字符串池）之后、按 16 字节对齐放置，表长由模块实际全局变量数决定，Tile 堆紧随其后。不再有 2048 项上限。
+- 编译期检查：全局表越过运行时堆单元，或任一内存区间（OS 桥、静态数据、全局表、Tile 堆、堆单元、Fate / Tile / 语言 / GPU 槽位、argv 页）越界或相互重叠时，直接报编译错。回归记录中，3001 个全局变量的模块以 `linear memory overflow: 3001 globals ... collide with the runtime heap cell` 退出（`rc=1`）。
+- 自举编译器 `wavec.wave` 同步采用相同布局（`layout_globals`，全局引用先串成补丁链，布局确定后再回填地址），并去掉了原来 `ng >= 128` 的 128 项全局变量上限。
+- 自举验证：`out/boot_b1.wave` 与 `out/boot_b2.wave` 字节完全相同，均为 **92,777 字节**，SHA256 `b87f3f16584c260ea483dbe1938cf3fdeef3ce931afc8e6f87675852368d7319`。
+
+### 无上限分块流式 GPU 传输与 CUDA 帧算子（`e51023d`、`64b0789`）
+
+- `src/gpu_ipc.h` 定义 `WAVEGPUS` 流信封（`GpuStreamHdr`）：一条消息由一个或多个 `chunk_idx` 连续的信封组成，最后一个带 `GPU_SF_LAST`；TCP 与 Virtio-Serial 使用同一格式。流传输没有元素数或字节数上限，缓冲区随 `total_bytes` 增长（`GPU_IPC_MAX_N` 只约束旧的文件邮箱）。
+- 流控标志：`GPU_SF_QUIET`（执行但不回复）、`GPU_SF_PACED`（回复按 `aux` 字节分窗口释放，每个后续窗口等待一个 `GPU_SF_CREDIT` 信封）、`GPU_SF_WINDOW`（按窗口发送但不等待 credit）、`GPU_SF_AGAIN`（接收方扩容后重发上一回复）、`GPU_SF_RESET`。流内的旧 op 1–11 仍携带旧 `GpuJobHdr` 并以旧格式回复。
+- `src/gpu_frame.cu` / `src/gpu_frame.c` / `src/gpu_frame.h` 实现帧算子，CUDA 代码由 `nvcc` 编译为 PTX 并内嵌为 `src/gpu_frame_ptx.h`，由 `wave_gpud.exe` 经 CUDA Driver API 在宿主 GPU 上执行：
+  - op 12 `GPU_OP_SCENE_CACHE_PUT`：场景对象缓存；
+  - op 13 `GPU_OP_VEC_TILE_RASTER`：矢量分块光栅化；
+  - op 14 `GPU_OP_WAVE3D_TILE_RASTER`：Wave3D 分块光栅化；
+  - op 15 `GPU_OP_UNIFIED_POST_AA`：统一后处理抗锯齿；
+  - op 16 `GPU_OP_DIRTY_TILE_FETCH`：脏块回读。
+- `64b0789` 补充：对象 kind 4（ARGB 纹理 `{w,h,px}`）与 kind 5（字形串）；像素命令中的文字节点（字形轮廓）与纹理节点；其他常驻显存表面的合成；3D 线框与 UV 纹理采样；显存常驻表面；显存内 mode 0 统一 Post-AA；脏块回读。空的缓存更新会在回复中宣告算子能力掩码与设备名（`GPU_CAP_PATH`、`GLYPH`、`TEX`、`MESH`、`WIRE`、`UV`、`AA`、`COMPOSE`，全集 `GPU_CAP_ALL = 0xFF`）。
+- Fate 策略参数：分块边长可由 Fate 下发（0 表示默认），曲线展平容差、Post-AA 档位（1 保守、2 标准、3 更强）以及分辨率参数（头部 `H[22]` 阴影分辨率、`H[23]` 分辨率比例 /10000）都从请求头读取，不再固定在 kernel 内。
 
 ## 架构与核心特性
 
